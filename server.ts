@@ -66,6 +66,7 @@ function getLocalNetworkInterfaces(): { urls: NetworkInterfaceInfo[]; broadcasts
     for (const entry of entries) {
       if (entry.family !== 'IPv4' || entry.internal) continue;
       const addr = entry.address;
+      if (addr.startsWith('169.254.')) continue;
       const isHotspotLikely =
         addr.startsWith('192.168.43.') ||
         addr.startsWith('172.20.10.') ||
@@ -134,6 +135,7 @@ function toRoomSummary(room: ServerRoom): RoomSummary {
     maxPlayers: 0,
     phase: room.world.phase,
     targetScore: room.config.targetScore,
+    mazeScale: room.config.mazeScale,
     players: room.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -338,13 +340,33 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
   }
 
   if (msg.type === 'room:join') {
-    const code = (msg.roomCode || '').trim().toUpperCase();
-    const targetRoom = Array.from(rooms.values()).find((r) => r.code.toUpperCase() === code || r.id === code);
+    const code = (msg.roomCode || '').replace(/[#\s]+/g, '').toUpperCase();
+    if (!code) {
+      sendJson(client.ws, { type: 'room:error', message: 'Vui lòng nhập mã phòng.' });
+      return;
+    }
+    const targetRoom = Array.from(rooms.values()).find(
+      (r) => r.code.toUpperCase() === code || r.id.toUpperCase() === code
+    );
     if (!targetRoom) {
+      const peerMatch = getExternalPeersList()
+        .flatMap((p) => p.rooms.map((r) => ({ peerUrl: p.url, room: r })))
+        .find((x) => x.room.code.toUpperCase() === code || x.room.id.toUpperCase() === code);
+      if (peerMatch) {
+        sendJson(client.ws, {
+          type: 'room:redirect',
+          url: `${peerMatch.peerUrl}/?room=${peerMatch.room.code}`,
+          code: peerMatch.room.code,
+        });
+        return;
+      }
       sendJson(client.ws, { type: 'room:error', message: `Không tìm thấy phòng có mã ${code}.` });
       return;
     }
-    if (targetRoom.world.phase !== 'WAITING') {
+
+    const mode = targetRoom.config.gameMode ?? 'classic';
+    const allowMidGameJoin = targetRoom.world.phase === 'PLAYING' && mode !== 'classic';
+    if (targetRoom.world.phase !== 'WAITING' && !allowMidGameJoin) {
       sendJson(client.ws, { type: 'room:error', message: 'Trận đấu trong phòng này đã bắt đầu.' });
       return;
     }
@@ -355,21 +377,67 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     const nextColor =
       TANK_COLOR_ORDER.find((c) => !usedColors.has(c)) ??
       TANK_COLOR_ORDER[targetRoom.players.length % TANK_COLOR_ORDER.length];
-    const cleanName = (msg.playerName || `Người chơi ${targetRoom.players.length + 1}`).trim().slice(0, 18);
+    const cleanName = (msg.playerName || `Người chơi ${targetRoom.players.length + 1}`).trim().slice(0, 18) || `Người chơi ${targetRoom.players.length + 1}`;
+    const assignedTeam = pickBalancedTeam(targetRoom.players);
+    const assignedAvatar = sanitizeAvatar(msg.avatarId);
+    const assignedSkin = sanitizeSkin(msg.skinId);
 
     targetRoom.players.push({
       id: client.id,
       clientId: client.id,
       name: cleanName,
       color: nextColor,
-      team: pickBalancedTeam(targetRoom.players),
-      avatarId: sanitizeAvatar(msg.avatarId),
-      skinId: sanitizeSkin(msg.skinId),
+      team: assignedTeam,
+      avatarId: assignedAvatar,
+      skinId: assignedSkin,
       isHost: false,
       isBot: false,
       connected: true,
     });
-    targetRoom.world = createInitialWaitingWorld(targetRoom.players, targetRoom.config);
+
+    if (targetRoom.world.phase === 'WAITING') {
+      targetRoom.world = createInitialWaitingWorld(targetRoom.players, targetRoom.config);
+    } else if (allowMidGameJoin) {
+      const m = targetRoom.world.maze;
+      const sx =
+        mode === 'ctf' || mode === 'tdm'
+          ? assignedTeam === 'blue'
+            ? (m.cols - 0.5) * m.cellSize
+            : 0.5 * m.cellSize
+          : 0.5 * m.cellSize;
+      const sy = (Math.floor(m.rows / 2) + 0.5) * m.cellSize;
+      targetRoom.world.tanks.push({
+        id: client.id,
+        name: cleanName,
+        color:
+          mode === 'ctf' || mode === 'tdm'
+            ? assignedTeam === 'blue'
+              ? 'cobalt'
+              : 'crimson'
+            : nextColor,
+        team: mode === 'ctf' || mode === 'tdm' ? assignedTeam : undefined,
+        avatarId: assignedAvatar,
+        skinId: assignedSkin,
+        x: sx,
+        y: sy,
+        angle: assignedTeam === 'blue' ? Math.PI : 0,
+        vx: 0,
+        vy: 0,
+        alive: true,
+        respawnTimer: 0,
+        score: 0,
+        isBot: false,
+        botDifficulty: 'normal',
+        activePowerUp: null,
+        powerUpAmmo: 0,
+        hasShield: false,
+        maxBullets: 5,
+        cooldown: 0.3,
+        recoil: 0,
+        invulnerableTimer: 1.6,
+      });
+    }
+
     client.roomId = targetRoom.id;
 
     sendJson(client.ws, {
@@ -442,6 +510,20 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     target.team = nextTeam;
     room.world = createInitialWaitingWorld(room.players, room.config);
     broadcastRoomUpdate(room);
+    return;
+  }
+
+  if (msg.type === 'room:update_profile') {
+    if (room.world.phase !== 'WAITING') return;
+    const me = room.players.find((p) => p.id === client.id);
+    if (!me) return;
+    const nextName = (msg.playerName || '').trim().slice(0, 18);
+    if (nextName) me.name = nextName;
+    if (msg.avatarId) me.avatarId = sanitizeAvatar(msg.avatarId);
+    if (msg.skinId) me.skinId = sanitizeSkin(msg.skinId);
+    room.world = createInitialWaitingWorld(room.players, room.config);
+    broadcastRoomUpdate(room);
+    broadcastLobbyList();
     return;
   }
 
@@ -653,6 +735,7 @@ function startUdpDiscoveryBeacon(): void {
 
 async function startServer(): Promise<void> {
   const app = express();
+  app.set('trust proxy', true);
   app.use(express.json());
 
   app.get('/api/network-info', (_req, res) => {

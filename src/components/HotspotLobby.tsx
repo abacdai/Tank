@@ -90,8 +90,15 @@ export function HotspotLobby({
     gameMode: 'classic',
   });
 
+  const isLoopback =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
   const primaryHotspotUrl =
-    networkInfo?.urls[0]?.url || (typeof window !== 'undefined' ? window.location.origin : '');
+    (isLoopback ? networkInfo?.urls[0]?.url : '') ||
+    (typeof window !== 'undefined' ? window.location.origin : '') ||
+    networkInfo?.urls[0]?.url ||
+    '';
 
   const shareUrl = currentRoom
     ? `${primaryHotspotUrl}/?room=${currentRoom.code}`
@@ -345,6 +352,8 @@ export function HotspotLobby({
                         onChange={(e) => {
                           const next = {
                             ...createConfig,
+                            targetScore: currentRoom.targetScore,
+                            mazeScale: currentRoom.mazeScale ?? createConfig.mazeScale,
                             gameMode: e.target.value as GameModeId,
                           };
                           setCreateConfig(next);
@@ -364,11 +373,12 @@ export function HotspotLobby({
                       <span>Đích:</span>
                       <select
                         disabled={!isHost}
-                        value={createConfig.targetScore}
+                        value={currentRoom.targetScore}
                         onChange={(e) => {
                           const next = {
                             ...createConfig,
                             gameMode: currentRoom.gameMode,
+                            mazeScale: currentRoom.mazeScale ?? createConfig.mazeScale,
                             targetScore: Number(e.target.value),
                           };
                           setCreateConfig(next);
@@ -387,11 +397,12 @@ export function HotspotLobby({
                       <span>Bản đồ:</span>
                       <select
                         disabled={!isHost}
-                        value={createConfig.mazeScale}
+                        value={currentRoom.mazeScale ?? createConfig.mazeScale}
                         onChange={(e) => {
                           const next = {
                             ...createConfig,
                             gameMode: currentRoom.gameMode,
+                            targetScore: currentRoom.targetScore,
                             mazeScale: e.target.value as MatchConfig['mazeScale'],
                           };
                           setCreateConfig(next);
@@ -553,13 +564,22 @@ export function HotspotLobby({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      if (joinCode.trim()) onJoinRoom(joinCode.trim());
+                      const cleanCode = joinCode.replace(/[#\s]+/g, '').toUpperCase();
+                      if (!cleanCode) return;
+                      const extMatch = externalRooms.find(
+                        (rm) => rm.code.toUpperCase() === cleanCode && rm.sourceUrl
+                      );
+                      if (extMatch && extMatch.sourceUrl) {
+                        window.location.assign(`${extMatch.sourceUrl}/?room=${extMatch.code}`);
+                        return;
+                      }
+                      onJoinRoom(cleanCode);
                     }}
                     className="mt-2 flex w-full min-w-0 items-center gap-2"
                   >
                     <input
                       type="text"
-                      maxLength={8}
+                      maxLength={10}
                       value={joinCode}
                       onChange={(e) => setJoinCode(e.target.value)}
                       placeholder="Nhập mã 4 số..."
@@ -601,11 +621,35 @@ export function HotspotLobby({
                   </div>
                 ) : (
                   allRooms.map((rm) => {
-                    const isJoinable = rm.phase === 'WAITING';
+                    const mode = rm.gameMode ?? 'classic';
+                    const isJoinable =
+                      rm.phase === 'WAITING' || (rm.phase === 'PLAYING' && mode !== 'classic');
+                    const handleCardClick = () => {
+                      if (rm.isExternalPeer && rm.sourceUrl) {
+                        window.location.assign(`${rm.sourceUrl}/?room=${rm.code}`);
+                        return;
+                      }
+                      if (isJoinable) {
+                        onJoinRoom(rm.code);
+                      }
+                    };
                     return (
                       <div
                         key={`${rm.sourceUrl ?? 'local'}_${rm.id}`}
-                        className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1C2026]/12 bg-white px-4 py-3.5 sm:px-5"
+                        role={isJoinable || (rm.isExternalPeer && rm.sourceUrl) ? 'button' : undefined}
+                        tabIndex={isJoinable || (rm.isExternalPeer && rm.sourceUrl) ? 0 : undefined}
+                        onClick={handleCardClick}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleCardClick();
+                          }
+                        }}
+                        className={`flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3.5 transition-colors sm:px-5 ${
+                          isJoinable || (rm.isExternalPeer && rm.sourceUrl)
+                            ? 'cursor-pointer border-[#1C2026]/15 bg-white hover:border-[#1C2026]/35 hover:bg-[#FAF8F4]'
+                            : 'border-[#1C2026]/10 bg-white/80'
+                        }`}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
@@ -616,7 +660,7 @@ export function HotspotLobby({
                               #{rm.code}
                             </span>
                             <span className="rounded bg-[#EAE5DA] px-1.5 py-0.5 text-[11px] font-bold text-[#1C2026]">
-                              {GAME_MODE_LABELS[rm.gameMode ?? 'classic']}
+                              {GAME_MODE_LABELS[mode]}
                             </span>
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[#6B7280]">
@@ -641,6 +685,7 @@ export function HotspotLobby({
                         {rm.isExternalPeer && rm.sourceUrl ? (
                           <a
                             href={`${rm.sourceUrl}/?room=${rm.code}`}
+                            onClick={(e) => e.stopPropagation()}
                             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
                           >
                             <span>Chuyển sang phòng</span>
@@ -649,10 +694,19 @@ export function HotspotLobby({
                           <button
                             type="button"
                             disabled={!isJoinable}
-                            onClick={() => onJoinRoom(rm.code)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onJoinRoom(rm.code);
+                            }}
                             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1C2026] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#374151] disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
                           >
-                            <span>{isJoinable ? 'Vào Phòng' : 'Đang Đấu'}</span>
+                            <span>
+                              {rm.phase === 'WAITING'
+                                ? 'Vào Phòng'
+                                : isJoinable
+                                  ? 'Vào Trận'
+                                  : 'Đang Đấu'}
+                            </span>
                           </button>
                         )}
                       </div>

@@ -163,6 +163,14 @@ export default function App() {
 
   // LAN / Hotspot WebSocket state
   const wsRef = useRef<WebSocket | null>(null);
+  const pendingWsQueueRef = useRef<ClientMessage[]>([]);
+  const playerNameRef = useRef(playerName);
+  const avatarIdRef = useRef(avatarId);
+  const skinIdRef = useRef(skinId);
+  playerNameRef.current = playerName;
+  avatarIdRef.current = avatarId;
+  skinIdRef.current = skinId;
+
   const [wsConnected, setWsConnected] = useState(false);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfoResponse | null>(null);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
@@ -252,6 +260,13 @@ export default function App() {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg));
+      return;
+    }
+    if (msg.type !== 'input:update' && msg.type !== 'ping') {
+      pendingWsQueueRef.current.push(msg);
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        setLobbyError('Đang kết nối lại máy chủ phòng chơi, vui lòng đợi 1 giây...');
+      }
     }
   }, []);
 
@@ -290,7 +305,15 @@ export default function App() {
 
       ws.onopen = () => {
         setWsConnected(true);
+        setLobbyError(null);
         ws.send(JSON.stringify({ type: 'rooms:subscribe' } satisfies ClientMessage));
+
+        if (pendingWsQueueRef.current.length > 0) {
+          const queued = pendingWsQueueRef.current.splice(0, pendingWsQueueRef.current.length);
+          for (const qMsg of queued) {
+            ws.send(JSON.stringify(qMsg));
+          }
+        }
 
         if (pendingAutoJoinRef.current) {
           const code = pendingAutoJoinRef.current;
@@ -299,9 +322,9 @@ export default function App() {
             JSON.stringify({
               type: 'room:join',
               roomCode: code,
-              playerName,
-              avatarId,
-              skinId,
+              playerName: playerNameRef.current,
+              avatarId: avatarIdRef.current,
+              skinId: skinIdRef.current,
             } satisfies ClientMessage)
           );
         }
@@ -332,6 +355,8 @@ export default function App() {
           }
         } else if (msg.type === 'room:updated') {
           setCurrentRoom(msg.room);
+        } else if (msg.type === 'room:redirect') {
+          window.location.assign(msg.url);
         } else if (msg.type === 'room:left') {
           setCurrentRoom(null);
           setMyPlayerId(null);
@@ -368,7 +393,13 @@ export default function App() {
           }
 
           setPlayMode('lan');
-          setScreen((prev) => (prev === 'HOTSPOT_LOBBY' ? 'PLAYING' : prev));
+          setScreen((prev) => {
+            if (prev === 'HOTSPOT_LOBBY') {
+              setPaused(false);
+              return 'PLAYING';
+            }
+            return prev;
+          });
         }
       };
 
@@ -392,7 +423,7 @@ export default function App() {
       }
       setWsConnected(false);
     };
-  }, [screen, playMode, fetchNetworkInfo, playerName, avatarId, skinId]);
+  }, [screen, playMode, fetchNetworkInfo]);
 
   // Start Solo vs Bots
   const startSoloMatch = useCallback(

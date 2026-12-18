@@ -575,6 +575,7 @@ export interface RoomSummary {
   maxPlayers: number;
   phase: MatchPhase;
   targetScore: number;
+  mazeScale?: MatchConfig['mazeScale'];
   players: RoomPlayerInfo[];
   sourceUrl?: string;
   isExternalPeer?: boolean;
@@ -624,6 +625,12 @@ export type ClientMessage =
   | { type: 'room:add_bot'; team?: TeamId }
   | { type: 'room:remove_bot'; botId: string }
   | { type: 'room:set_team'; team: TeamId; targetPlayerId?: string }
+  | {
+      type: 'room:update_profile';
+      playerName: string;
+      avatarId?: AvatarId;
+      skinId?: TankSkinId;
+    }
   | { type: 'room:update_config'; config: MatchConfig }
   | { type: 'room:start' }
   | { type: 'room:rematch' }
@@ -635,6 +642,7 @@ export type ServerMessage =
   | { type: 'rooms:list'; rooms: RoomSummary[]; peers: LocalDiscoveryPeer[] }
   | { type: 'room:joined'; room: RoomSummary; playerId: string; world: GameWorldState }
   | { type: 'room:updated'; room: RoomSummary }
+  | { type: 'room:redirect'; url: string; code: string }
   | { type: 'room:left' }
   | { type: 'room:error'; message: string }
   | {

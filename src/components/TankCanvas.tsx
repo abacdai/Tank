@@ -977,7 +977,7 @@ export function TankCanvas({
   return (
     <canvas
       ref={canvasRef}
-      className="block h-full w-full select-none"
+      className="block h-full w-full touch-none select-none"
       aria-label="Sân đấu xe tăng Mr Thank"
     />
   );
