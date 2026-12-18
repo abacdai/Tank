@@ -175,6 +175,9 @@ export default function App() {
   skinIdRef.current = skinId;
 
   const [wsConnected, setWsConnected] = useState(false);
+  const [isBrowserOffline, setIsBrowserOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
   const [networkInfo, setNetworkInfo] = useState<NetworkInfoResponse | null>(null);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [peers, setPeers] = useState<LocalDiscoveryPeer[]>([]);
@@ -216,9 +219,15 @@ export default function App() {
     };
     window.addEventListener('resize', updateSize);
     window.addEventListener('orientationchange', updateSize);
+    const handleOnline = () => setIsBrowserOffline(false);
+    const handleOffline = () => setIsBrowserOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     return () => {
       window.removeEventListener('resize', updateSize);
       window.removeEventListener('orientationchange', updateSize);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
@@ -298,9 +307,16 @@ export default function App() {
       return;
     }
     if (msg.type !== 'input:update' && msg.type !== 'ping') {
+      const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+      if (offlineNow) {
+        setLobbyError(
+          'Thiết bị đang tắt mạng. Tạo phòng nhiều người cần Wi-Fi/4G (hoặc chung Wi-Fi/Hotspot có máy chạy server Local). Để chơi không cần mạng, hãy quay lại chọn Đấu Với Bot hoặc 2 Người Cùng Máy.'
+        );
+        return;
+      }
       pendingWsQueueRef.current.push(msg);
       if (!ws || ws.readyState === WebSocket.CLOSED) {
-        setLobbyError('Đang kết nối lại máy chủ phòng chơi, vui lòng đợi 1 giây...');
+        setLobbyError('Chưa kết nối được máy chủ phòng chơi. Vui lòng kiểm tra Wi-Fi / Internet rồi thử lại...');
       }
     }
   }, []);
@@ -920,7 +936,7 @@ export default function App() {
                 >
                   <Wifi className="h-5 w-5 shrink-0" />
                   <span className="font-display text-sm font-bold sm:text-base">
-                    Chơi Local (Hotspot / Wi-Fi)
+                    Chơi Online / Local (Wi-Fi)
                   </span>
                 </button>
 
@@ -1008,6 +1024,7 @@ export default function App() {
           rooms={rooms}
           peers={peers}
           wsConnected={wsConnected}
+          isOffline={isBrowserOffline}
           currentRoom={currentRoom}
           myPlayerId={myPlayerId}
           errorMsg={lobbyError}

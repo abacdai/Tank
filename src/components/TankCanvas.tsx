@@ -9,7 +9,7 @@ import type {
   TankSkinId,
 } from '../shared/gameTypes.ts';
 import { TANK_PALETTES } from '../shared/gameTypes.ts';
-import { TANK_RADIUS, TANK_SPEED, stepWorld } from '../shared/tankEngine.ts';
+import { CELL_SIZE, TANK_RADIUS, TANK_SPEED, stepWorld } from '../shared/tankEngine.ts';
 import { soundFx } from '../utils/soundFx.ts';
 import {
   drawTankVehicle,
@@ -113,6 +113,7 @@ export function TankCanvas({
   const hitstopRef = useRef<number>(0);
   const syncTimerRef = useRef<number>(0);
   const lastHudSignatureRef = useRef<string>('');
+  const cameraPosRef = useRef<{ x: number; y: number } | null>(null);
 
   // Offscreen caches for static floor+treads and maze walls
   const floorCacheRef = useRef<HTMLCanvasElement | null>(null);
@@ -548,6 +549,7 @@ export function TankCanvas({
         cachedMazeKeyRef.current = mazeKey;
         lastTreadPosRef.current = {};
         skinTrailTimerRef.current = {};
+        cameraPosRef.current = null;
         rebuildStaticCaches(renderWorld);
       }
 
@@ -754,11 +756,73 @@ export function TankCanvas({
       const availW = Math.max(200, viewW - sidePad * 2);
       const availH = Math.max(180, viewH - topPad - bottomPad);
 
-      const scale = Math.min(availW / renderWorld.maze.width, availH / renderWorld.maze.height);
-      const arenaW = renderWorld.maze.width * scale;
-      const arenaH = renderWorld.maze.height * scale;
-      const offsetX = (viewW - arenaW) / 2 + (currMode === 'attract' ? viewW * 0.12 : 0);
-      const offsetY = topPad + (availH - arenaH) / 2;
+      const fullFitScale = Math.min(availW / renderWorld.maze.width, availH / renderWorld.maze.height);
+      const useFollowCamera = currMode === 'remote' && renderWorld.tanks.length > 4;
+
+      let scale = fullFitScale;
+      let offsetX: number;
+      let offsetY: number;
+
+      if (useFollowCamera) {
+        const ref4pWidth = 12 * CELL_SIZE;
+        const ref4pHeight = 8 * CELL_SIZE;
+        const ref4pScale = Math.min(availW / ref4pWidth, availH / ref4pHeight);
+        scale = Math.max(fullFitScale, ref4pScale);
+
+        const focusTank =
+          (focusId ? renderWorld.tanks.find((t) => t.id === focusId) : null) ??
+          renderWorld.tanks.find((t) => t.alive) ??
+          renderWorld.tanks[0] ??
+          null;
+
+        const fallbackX = renderWorld.maze.width / 2;
+        const fallbackY = renderWorld.maze.height / 2;
+
+        let targetX = cameraPosRef.current?.x ?? fallbackX;
+        let targetY = cameraPosRef.current?.y ?? fallbackY;
+
+        if (focusTank && (focusTank.alive || cameraPosRef.current === null)) {
+          targetX = focusTank.x;
+          targetY = focusTank.y;
+        }
+
+        const halfVisW = availW / (2 * scale);
+        const halfVisH = availH / (2 * scale);
+        const edgePad = 24;
+
+        if (renderWorld.maze.width * scale <= availW) {
+          targetX = renderWorld.maze.width / 2;
+        } else {
+          const minX = halfVisW - edgePad;
+          const maxX = renderWorld.maze.width - halfVisW + edgePad;
+          targetX = minX <= maxX ? Math.max(minX, Math.min(maxX, targetX)) : renderWorld.maze.width / 2;
+        }
+
+        if (renderWorld.maze.height * scale <= availH) {
+          targetY = renderWorld.maze.height / 2;
+        } else {
+          const minY = halfVisH - edgePad;
+          const maxY = renderWorld.maze.height - halfVisH + edgePad;
+          targetY = minY <= maxY ? Math.max(minY, Math.min(maxY, targetY)) : renderWorld.maze.height / 2;
+        }
+
+        if (!cameraPosRef.current) {
+          cameraPosRef.current = { x: targetX, y: targetY };
+        } else {
+          const followFactor = 1 - Math.exp(-14 * dt);
+          cameraPosRef.current.x += (targetX - cameraPosRef.current.x) * followFactor;
+          cameraPosRef.current.y += (targetY - cameraPosRef.current.y) * followFactor;
+        }
+
+        offsetX = viewW / 2 - cameraPosRef.current.x * scale;
+        offsetY = topPad + availH / 2 - cameraPosRef.current.y * scale;
+      } else {
+        cameraPosRef.current = null;
+        const arenaW = renderWorld.maze.width * scale;
+        const arenaH = renderWorld.maze.height * scale;
+        offsetX = (viewW - arenaW) / 2 + (currMode === 'attract' ? viewW * 0.12 : 0);
+        offsetY = topPad + (availH - arenaH) / 2;
+      }
 
       const shakeX = shakeRef.current > 0 ? (Math.random() - 0.5) * shakeRef.current : 0;
       const shakeY = shakeRef.current > 0 ? (Math.random() - 0.5) * shakeRef.current : 0;

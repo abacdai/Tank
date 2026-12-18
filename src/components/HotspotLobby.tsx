@@ -11,6 +11,7 @@ import {
   Trash2,
   Users,
   Wifi,
+  WifiOff,
 } from 'lucide-react';
 import type {
   GameModeId,
@@ -33,6 +34,7 @@ interface HotspotLobbyProps {
   rooms: RoomSummary[];
   peers: LocalDiscoveryPeer[];
   wsConnected: boolean;
+  isOffline: boolean;
   currentRoom: RoomSummary | null;
   myPlayerId: string | null;
   errorMsg: string | null;
@@ -63,6 +65,7 @@ export function HotspotLobby({
   rooms,
   peers,
   wsConnected,
+  isOffline,
   currentRoom,
   myPlayerId,
   errorMsg,
@@ -93,6 +96,12 @@ export function HotspotLobby({
   const isLoopback =
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+  const isLocalNetworkHost =
+    typeof window !== 'undefined' &&
+    (isLoopback ||
+      window.location.hostname.endsWith('.local') ||
+      /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname));
 
   const primaryHotspotUrl =
     (isLoopback ? networkInfo?.urls[0]?.url : '') ||
@@ -199,9 +208,17 @@ export function HotspotLobby({
 
         <div className="flex shrink-0 items-center gap-2 text-xs font-medium text-[#4B5563] sm:gap-3">
           <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white px-2 py-1 border border-[#1C2026]/10">
-            <Wifi className={`h-3.5 w-3.5 ${wsConnected ? 'text-[#059669]' : 'text-[#D97706]'}`} />
-            <span className="hidden sm:inline">{wsConnected ? 'Đã kết nối' : 'Đang nối...'}</span>
-            <span className="sm:hidden">{wsConnected ? 'Online' : '...'}</span>
+            {isOffline ? (
+              <WifiOff className="h-3.5 w-3.5 text-[#D93829]" />
+            ) : (
+              <Wifi className={`h-3.5 w-3.5 ${wsConnected ? 'text-[#059669]' : 'text-[#D97706]'}`} />
+            )}
+            <span className="hidden sm:inline">
+              {isOffline ? 'Mất mạng' : wsConnected ? 'Đã kết nối' : 'Đang nối...'}
+            </span>
+            <span className="sm:hidden">
+              {isOffline ? 'Offline' : wsConnected ? 'Online' : '...'}
+            </span>
           </span>
           <button
             type="button"
@@ -214,6 +231,25 @@ export function HotspotLobby({
           </button>
         </div>
       </header>
+
+      {(isOffline || !wsConnected) && !currentRoom && (
+        <div className="mx-auto mt-3 flex w-[calc(100%-1.5rem)] max-w-5xl flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#D97706]/35 bg-[#FFFBEB] px-4 py-2.5 text-xs text-[#92400E] sm:text-sm">
+          <span className="min-w-0 flex-1">
+            {isOffline
+              ? isLocalNetworkHost
+                ? 'Thiết bị đang tắt mạng. Để chơi nhiều máy không cần Internet, hãy kết nối chung Wi-Fi/Hotspot với máy đang chạy server Local.'
+                : 'Thiết bị đang tắt mạng. Trang web cần Wi-Fi hoặc 4G để kết nối máy chủ tạo phòng (nếu chơi không mạng, hãy chọn Đấu Với Bot hoặc 2 Người Cùng Máy).'
+              : 'Đang kết nối tới máy chủ phòng chơi... Tạo phòng nhiều người cần có Wi-Fi/4G hoặc chung Wi-Fi Local.'}
+          </span>
+          <button
+            type="button"
+            onClick={onBack}
+            className="shrink-0 rounded-md border border-[#92400E]/30 bg-white px-2.5 py-1 text-xs font-bold text-[#92400E] hover:bg-[#FEF3C7]"
+          >
+            Chơi Bot / 2P Offline
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="mx-auto mt-3 flex w-[calc(100%-1.5rem)] max-w-5xl items-center justify-between rounded-lg border border-[#D93829]/30 bg-[#FEF2F2] px-4 py-2.5 text-sm text-[#991B1B]">
@@ -554,7 +590,7 @@ export function HotspotLobby({
                       className="mt-1 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D93829] px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#B91C1C]"
                     >
                       <Plus className="h-4 w-4" />
-                      <span>Tạo Phòng Local</span>
+                      <span>{isLocalNetworkHost ? 'Tạo Phòng Local' : 'Tạo Phòng Online'}</span>
                     </button>
                   </div>
                 </div>
