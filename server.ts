@@ -27,6 +27,9 @@ import { createWorld, stepWorld } from './src/shared/tankEngine.ts';
 import type { PlayerSeed } from './src/shared/tankEngine.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
+// `npm start` chạy `node server.ts --prod` (chạy được cả trên Windows, không cần đặt biến môi trường).
+// Render tự đặt NODE_ENV=production nên cũng nhận ra chế độ production.
+const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
 const UDP_DISCOVERY_PORT = 41234;
 const INSTANCE_ID = `mt_${Math.random().toString(36).slice(2, 10)}`;
 
@@ -235,6 +238,10 @@ function removeClientFromRoom(client: ConnectedClient): void {
       const tank = room.world.tanks.find((t) => t.id === client.id);
       if (tank) {
         tank.alive = false;
+        // Người đã rời phòng không được hồi sinh thành "xe ma" đứng yên ở các chế độ hồi sinh liên tục
+        tank.respawnTimer = 1e9;
+        tank.vx = 0;
+        tank.vy = 0;
       }
     }
 
@@ -361,6 +368,18 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
         return;
       }
       sendJson(client.ws, { type: 'room:error', message: `Không tìm thấy phòng có mã ${code}.` });
+      return;
+    }
+
+    // Bấm "Vào Phòng" 2 lần (thẻ phòng + nút bên trong) hoặc gửi trùng: đã ở trong phòng này rồi
+    // thì chỉ gửi lại trạng thái, KHÔNG rời rồi vào lại (làm vậy có thể xoá mất phòng).
+    if (client.roomId === targetRoom.id) {
+      sendJson(client.ws, {
+        type: 'room:joined',
+        room: toRoomSummary(targetRoom),
+        playerId: client.id,
+        world: targetRoom.world,
+      });
       return;
     }
 
@@ -546,6 +565,9 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
 
   if (msg.type === 'room:start' || msg.type === 'room:rematch') {
     if (room.hostClientId !== client.id) return;
+    // Bắt đầu chỉ khi đang chờ; tái đấu chỉ khi trận đã kết thúc (tránh reset giữa trận)
+    if (msg.type === 'room:start' && room.world.phase !== 'WAITING') return;
+    if (msg.type === 'room:rematch' && room.world.phase !== 'MATCH_END') return;
     if (room.players.length < 2) {
       sendJson(client.ws, { type: 'room:error', message: 'Cần ít nhất 2 xe tăng để bắt đầu trận đấu.' });
       return;
@@ -773,7 +795,16 @@ async function startServer(): Promise<void> {
     sendJson(ws, { type: 'welcome', clientId, instanceId: INSTANCE_ID });
 
     ws.on('message', (data) => {
-      handleClientMessage(client, String(data));
+      try {
+        handleClientMessage(client, String(data));
+      } catch (err) {
+        // Một tin nhắn lỗi không được phép làm sập cả server
+        console.error('Lỗi xử lý tin nhắn client:', err);
+      }
+    });
+
+    ws.on('error', () => {
+      // Lỗi socket (rớt mạng đột ngột...) — 'close' sẽ dọn dẹp ngay sau đó
     });
 
     ws.on('close', () => {
@@ -782,7 +813,20 @@ async function startServer(): Promise<void> {
     });
   });
 
-  if (process.env.NODE_ENV === 'production') {
+  // Keepalive: gửi ping định kỳ để proxy (Render...) không cắt kết nối rảnh trong lúc chờ phòng
+  setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.ping();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }, 25000);
+
+  if (IS_PRODUCTION) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
@@ -798,8 +842,8 @@ async function startServer(): Promise<void> {
   }
 
   // Fallback for SPA HTML in case dist exists or root requested
-  if (!fs.existsSync(path.resolve(process.cwd(), 'dist')) && process.env.NODE_ENV === 'production') {
-    console.warn('dist/ directory not found in production mode. Run npm run build first.');
+  if (!fs.existsSync(path.resolve(process.cwd(), 'dist')) && IS_PRODUCTION) {
+    console.warn('Không tìm thấy thư mục dist/. Hãy chạy "npm run build" trước khi "npm start".');
   }
 
   startUdpDiscoveryBeacon();

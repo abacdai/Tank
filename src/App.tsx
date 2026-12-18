@@ -283,9 +283,15 @@ export default function App() {
     }
   }, []);
 
-  // Connect WebSocket when entering Hotspot Lobby or playing LAN
+  // Giữ MỘT kết nối WebSocket duy nhất suốt thời gian ở sảnh Local và trong trận LAN.
+  // Effect chỉ phụ thuộc vào `needsWs` (boolean), KHÔNG phụ thuộc trực tiếp vào screen/playMode:
+  // nếu không, khi trận bắt đầu (screen: HOTSPOT_LOBBY -> PLAYING, playMode: solo -> lan) effect
+  // sẽ đóng kết nối cũ rồi mở kết nối mới => server xoá phòng và xe của người chơi biến mất.
+  const needsWs = screen === 'HOTSPOT_LOBBY' || (screen === 'PLAYING' && playMode === 'lan');
+  const inRoomRef = useRef(false);
+
   useEffect(() => {
-    if (screen !== 'HOTSPOT_LOBBY' && !(screen === 'PLAYING' && playMode === 'lan')) {
+    if (!needsWs) {
       return;
     }
 
@@ -305,7 +311,8 @@ export default function App() {
 
       ws.onopen = () => {
         setWsConnected(true);
-        setLobbyError(null);
+        // Chỉ xoá thông báo "đang kết nối lại", giữ nguyên thông báo mất kết nối / lỗi khác
+        setLobbyError((prev) => (prev && prev.startsWith('Đang kết nối lại') ? null : prev));
         ws.send(JSON.stringify({ type: 'rooms:subscribe' } satisfies ClientMessage));
 
         if (pendingWsQueueRef.current.length > 0) {
@@ -318,6 +325,12 @@ export default function App() {
         if (pendingAutoJoinRef.current) {
           const code = pendingAutoJoinRef.current;
           pendingAutoJoinRef.current = null;
+          try {
+            // Xoá ?room=... khỏi URL để tải lại trang không tự vào lại phòng cũ
+            window.history.replaceState({}, '', window.location.pathname);
+          } catch {
+            // Ignore
+          }
           ws.send(
             JSON.stringify({
               type: 'room:join',
@@ -342,6 +355,8 @@ export default function App() {
           setRooms(msg.rooms);
           setPeers(msg.peers);
         } else if (msg.type === 'room:joined') {
+          inRoomRef.current = true;
+          lastSentInputRef.current = { ts: 0, digitalKey: '', joyX: 0, joyY: 0 };
           setCurrentRoom(msg.room);
           setMyPlayerId(msg.playerId);
           worldRef.current = msg.world;
@@ -358,6 +373,7 @@ export default function App() {
         } else if (msg.type === 'room:redirect') {
           window.location.assign(msg.url);
         } else if (msg.type === 'room:left') {
+          inRoomRef.current = false;
           setCurrentRoom(null);
           setMyPlayerId(null);
           lastLanHudSigRef.current = '';
@@ -404,10 +420,28 @@ export default function App() {
       };
 
       ws.onclose = () => {
-        setWsConnected(false);
-        if (!closedByEffect) {
-          reconnectTimer = setTimeout(connect, 1500);
+        if (wsRef.current === ws) {
+          wsRef.current = null;
         }
+        setWsConnected(false);
+        if (closedByEffect) return;
+
+        // Kết nối rớt bất ngờ: server đã loại người chơi khỏi phòng (kết nối mới = id mới).
+        // Đưa người chơi về sảnh với thông báo rõ ràng thay vì kẹt ở màn hình trận đấu cũ.
+        if (inRoomRef.current) {
+          inRoomRef.current = false;
+          lastLanHudSigRef.current = '';
+          setCurrentRoom(null);
+          setMyPlayerId(null);
+          setPaused(false);
+          setScreen('HOTSPOT_LOBBY');
+          setLobbyError('Mất kết nối với máy chủ nên bạn đã rời phòng. Hãy vào lại phòng.');
+        }
+        reconnectTimer = setTimeout(connect, 1500);
+      };
+
+      ws.onerror = () => {
+        // onclose sẽ được gọi ngay sau đó và xử lý kết nối lại
       };
     };
 
@@ -415,6 +449,7 @@ export default function App() {
 
     return () => {
       closedByEffect = true;
+      inRoomRef.current = false;
       clearInterval(netInterval);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current) {
@@ -423,7 +458,7 @@ export default function App() {
       }
       setWsConnected(false);
     };
-  }, [screen, playMode, fetchNetworkInfo]);
+  }, [needsWs, fetchNetworkInfo]);
 
   // Start Solo vs Bots
   const startSoloMatch = useCallback(
