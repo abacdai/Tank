@@ -34,7 +34,7 @@ function genId(prefix: string): string {
   return `${prefix}_${nextEntityCounter}_${Math.floor(Math.random() * 10000)}`;
 }
 
-interface PolyEdge {
+export interface PolyEdge {
   ax: number;
   ay: number;
   bx: number;
@@ -43,7 +43,7 @@ interface PolyEdge {
   ny: number;
 }
 
-function buildPolygonEdges(poly?: MazePoint[]): PolyEdge[] {
+export function buildPolygonEdges(poly?: MazePoint[]): PolyEdge[] {
   if (!poly || poly.length < 3) return [];
   let cx = 0;
   let cy = 0;
@@ -1590,53 +1590,7 @@ export function stepWorld(
           fire: false,
         });
 
-    const joyX = inp.joyX ?? 0;
-    const joyY = inp.joyY ?? 0;
-    const joyMag = Math.hypot(joyX, joyY);
-
-    let thrust = 0;
-    if (joyMag > 0.14) {
-      const targetAngle = Math.atan2(joyY, joyX);
-      const angleDiff = normalizeAngle(targetAngle - tank.angle);
-      const maxTurn = TANK_TURN_SPEED * 1.85 * dt;
-      if (Math.abs(angleDiff) <= maxTurn) {
-        tank.angle = targetAngle;
-      } else {
-        tank.angle = normalizeAngle(tank.angle + Math.sign(angleDiff) * maxTurn);
-      }
-      const clampedMag = clamp(joyMag, 0, 1);
-      thrust = clampedMag * Math.max(0.12, Math.cos(angleDiff));
-    } else {
-      let turn = 0;
-      if (inp.left) turn -= 1;
-      if (inp.right) turn += 1;
-      tank.angle = normalizeAngle(tank.angle + turn * TANK_TURN_SPEED * dt);
-
-      if (inp.up) thrust += 1;
-      if (inp.down) thrust -= TANK_REVERSE_MULT;
-    }
-
-    tank.vx = Math.cos(tank.angle) * TANK_SPEED * thrust;
-    tank.vy = Math.sin(tank.angle) * TANK_SPEED * thrust;
-
-    tank.x += tank.vx * dt;
-    tank.y += tank.vy * dt;
-
-    for (let pass = 0; pass < 3; pass += 1) {
-      for (let wIdx = 0; wIdx < world.maze.walls.length; wIdx += 1) {
-        const res = resolveCircleVsWall(tank.x, tank.y, TANK_RADIUS, world.maze.walls[wIdx]);
-        tank.x = res.x;
-        tank.y = res.y;
-      }
-      if (polyEdges.length > 0) {
-        const pRes = resolveCircleVsPolygon(tank.x, tank.y, TANK_RADIUS, polyEdges);
-        tank.x = pRes.x;
-        tank.y = pRes.y;
-      } else {
-        tank.x = clamp(tank.x, TANK_RADIUS + WALL_THICKNESS / 2, world.maze.width - TANK_RADIUS - WALL_THICKNESS / 2);
-        tank.y = clamp(tank.y, TANK_RADIUS + WALL_THICKNESS / 2, world.maze.height - TANK_RADIUS - WALL_THICKNESS / 2);
-      }
-    }
+    stepTankMovement(tank, inp, world.maze, dt, polyEdges);
 
     if (inp.fire && tank.cooldown <= 0) {
       fireWeapon(world, tank, events, polyEdges);
@@ -2023,5 +1977,61 @@ function stepBulletsOnly(
     }
 
     if (bulletRemoved) continue;
+  }
+}
+
+export function stepTankMovement(
+  tank: TankState,
+  inp: ClientInputState,
+  maze: MazeData,
+  dt: number,
+  polyEdges: PolyEdge[] = buildPolygonEdges(maze.polygonBoundary)
+): void {
+  const joyX = inp.joyX ?? 0;
+  const joyY = inp.joyY ?? 0;
+  const joyMag = Math.hypot(joyX, joyY);
+
+  let thrust = 0;
+  if (joyMag > 0.14) {
+    const targetAngle = Math.atan2(joyY, joyX);
+    const angleDiff = normalizeAngle(targetAngle - tank.angle);
+    const maxTurn = TANK_TURN_SPEED * 1.85 * dt;
+    if (Math.abs(angleDiff) <= maxTurn) {
+      tank.angle = targetAngle;
+    } else {
+      tank.angle = normalizeAngle(tank.angle + Math.sign(angleDiff) * maxTurn);
+    }
+    const clampedMag = clamp(joyMag, 0, 1);
+    thrust = clampedMag * Math.max(0.12, Math.cos(angleDiff));
+  } else {
+    let turn = 0;
+    if (inp.left) turn -= 1;
+    if (inp.right) turn += 1;
+    tank.angle = normalizeAngle(tank.angle + turn * TANK_TURN_SPEED * dt);
+
+    if (inp.up) thrust += 1;
+    if (inp.down) thrust -= TANK_REVERSE_MULT;
+  }
+
+  tank.vx = Math.cos(tank.angle) * TANK_SPEED * thrust;
+  tank.vy = Math.sin(tank.angle) * TANK_SPEED * thrust;
+
+  tank.x += tank.vx * dt;
+  tank.y += tank.vy * dt;
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    for (let wIdx = 0; wIdx < maze.walls.length; wIdx += 1) {
+      const res = resolveCircleVsWall(tank.x, tank.y, TANK_RADIUS, maze.walls[wIdx]);
+      tank.x = res.x;
+      tank.y = res.y;
+    }
+    if (polyEdges.length > 0) {
+      const pRes = resolveCircleVsPolygon(tank.x, tank.y, TANK_RADIUS, polyEdges);
+      tank.x = pRes.x;
+      tank.y = pRes.y;
+    } else {
+      tank.x = clamp(tank.x, TANK_RADIUS + WALL_THICKNESS / 2, maze.width - TANK_RADIUS - WALL_THICKNESS / 2);
+      tank.y = clamp(tank.y, TANK_RADIUS + WALL_THICKNESS / 2, maze.height - TANK_RADIUS - WALL_THICKNESS / 2);
+    }
   }
 }

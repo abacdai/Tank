@@ -17,6 +17,15 @@ import {
   getSkinKillConfig,
   getSkinTrailConfig,
 } from './tankSkinRenderer.ts';
+import type { SnapshotBuffer } from '../net/snapshotBuffer.ts';
+import type { TankPredictor } from '../net/prediction.ts';
+
+export interface NetCanvasStats {
+  interpDelayMs: number;
+  bufferSize: number;
+  predErrorPx: number;
+  pingMs: number;
+}
 
 interface Particle {
   x: number;
@@ -56,9 +65,22 @@ interface TankCanvasProps {
   paused?: boolean;
   onLocalWorldSync?: (world: GameWorldState) => void;
   focusTankId?: string | null;
+  snapshotBufferRef?: React.MutableRefObject<SnapshotBuffer | null>;
+  predictorRef?: React.MutableRefObject<TankPredictor | null>;
+  currentSeqRef?: React.MutableRefObject<number>;
+  netDebugStatsRef?: React.MutableRefObject<NetCanvasStats>;
 }
 
 const MAX_PARTICLES = 140;
+const EMPTY_CANVAS_INPUT: ClientInputState = {
+  up: false,
+  down: false,
+  left: false,
+  right: false,
+  fire: false,
+  joyX: 0,
+  joyY: 0,
+};
 
 const POWERUP_LABELS: Record<PowerUpType, { full: string; color: string }> = {
   LASER: { full: 'Tia Laser!', color: '#D93829' },
@@ -76,6 +98,10 @@ export function TankCanvas({
   paused = false,
   onLocalWorldSync,
   focusTankId = null,
+  snapshotBufferRef,
+  predictorRef,
+  currentSeqRef,
+  netDebugStatsRef,
 }: TankCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const particlesRef = useRef<Particle[]>([]);
@@ -93,8 +119,26 @@ export function TankCanvas({
   const wallsCacheRef = useRef<HTMLCanvasElement | null>(null);
   const cachedMazeKeyRef = useRef<string>('');
 
-  const propsRef = useRef({ mode, paused, onLocalWorldSync, focusTankId });
-  propsRef.current = { mode, paused, onLocalWorldSync, focusTankId };
+  const propsRef = useRef({
+    mode,
+    paused,
+    onLocalWorldSync,
+    focusTankId,
+    snapshotBufferRef,
+    predictorRef,
+    currentSeqRef,
+    netDebugStatsRef,
+  });
+  propsRef.current = {
+    mode,
+    paused,
+    onLocalWorldSync,
+    focusTankId,
+    snapshotBufferRef,
+    predictorRef,
+    currentSeqRef,
+    netDebugStatsRef,
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -416,38 +460,95 @@ export function TankCanvas({
 
       resizeCanvas();
       const world = worldRef.current;
-      const { mode: currMode, paused: isPaused, onLocalWorldSync: syncCb, focusTankId: focusId } = propsRef.current;
+      const {
+        mode: currMode,
+        paused: isPaused,
+        onLocalWorldSync: syncCb,
+        focusTankId: focusId,
+        snapshotBufferRef: snapBufRef,
+        predictorRef: predRef,
+        currentSeqRef: seqRefObj,
+        netDebugStatsRef: debugStatsRef,
+      } = propsRef.current;
 
       if (!world) return;
 
-      const mazeKey = `${world.roundNumber}_${world.gameMode}_${world.maze.width}_${world.maze.height}_${world.maze.walls.length}_${world.maze.polygonBoundary?.length ?? 0}`;
-      if (cachedMazeKeyRef.current !== mazeKey) {
-        cachedMazeKeyRef.current = mazeKey;
-        lastTreadPosRef.current = {};
-        skinTrailTimerRef.current = {};
-        rebuildStaticCaches(world);
-      }
+      let renderWorld: GameWorldState = world;
 
       if (hitstopRef.current > 0) {
         hitstopRef.current = Math.max(0, hitstopRef.current - dt);
+        if (currMode === 'remote') {
+          const sampled = snapBufRef?.current?.sample(now);
+          if (sampled) renderWorld = sampled;
+        }
       } else if (!isPaused && (currMode === 'local' || currMode === 'attract')) {
         const events = stepWorld(world, localInputsRef.current, dt);
         if (events.length > 0) {
           eventQueueRef.current.push(...events);
         }
-      } else if (currMode === 'remote' && !isPaused) {
-        for (let i = 0; i < world.tanks.length; i += 1) {
-          const t = world.tanks[i];
-          if (!t.alive) continue;
-          t.x += t.vx * dt * 0.55;
-          t.y += t.vy * dt * 0.55;
-          if (t.recoil > 0) t.recoil = Math.max(0, t.recoil - dt * 6);
+      } else if (currMode === 'remote') {
+        const snapBuf = snapBufRef?.current ?? null;
+        const pred = predRef?.current ?? null;
+        const sampled = snapBuf?.sample(now);
+        renderWorld = sampled ?? {
+          ...world,
+          tanks: world.tanks.map((t) => ({ ...t })),
+          bullets: world.bullets.map((b) => ({ ...b })),
+          powerUps: world.powerUps.map((p) => ({ ...p })),
+          controlZone: world.controlZone ? { ...world.controlZone } : undefined,
+          flags: world.flags ? world.flags.map((f) => ({ ...f })) : undefined,
+          teamScores: world.teamScores ? { ...world.teamScores } : undefined,
+        };
+
+        if (pred) {
+          const myInp =
+            (focusId ? localInputsRef.current[focusId] : undefined) ??
+            localInputsRef.current.p1 ??
+            EMPTY_CANVAS_INPUT;
+          pred.step(
+            dt,
+            myInp,
+            seqRefObj?.current ?? 0,
+            renderWorld.maze,
+            !isPaused && renderWorld.phase === 'PLAYING'
+          );
+
+          if (focusId) {
+            const selfIdx = renderWorld.tanks.findIndex((t) => t.id === focusId);
+            if (selfIdx !== -1) {
+              const renderedSelf = pred.getRenderTank(renderWorld.tanks[selfIdx]);
+              renderWorld.tanks[selfIdx] = renderedSelf;
+              if (renderWorld.flags) {
+                for (let fi = 0; fi < renderWorld.flags.length; fi += 1) {
+                  if (renderWorld.flags[fi].carrierId === focusId && renderedSelf.alive) {
+                    renderWorld.flags[fi].x = renderedSelf.x;
+                    renderWorld.flags[fi].y = renderedSelf.y;
+                  }
+                }
+              }
+            }
+          }
         }
-        for (let i = 0; i < world.bullets.length; i += 1) {
-          const b = world.bullets[i];
-          b.x += b.vx * dt * 0.45;
-          b.y += b.vy * dt * 0.45;
+
+        if (debugStatsRef?.current) {
+          const snapStats = snapBuf?.getStats();
+          const predStats = pred?.getStats();
+          if (snapStats) {
+            debugStatsRef.current.interpDelayMs = snapStats.interpDelayMs;
+            debugStatsRef.current.bufferSize = snapStats.bufferSize;
+          }
+          if (predStats) {
+            debugStatsRef.current.predErrorPx = predStats.lastErrorPx;
+          }
         }
+      }
+
+      const mazeKey = `${renderWorld.roundNumber}_${renderWorld.gameMode}_${renderWorld.maze.width}_${renderWorld.maze.height}_${renderWorld.maze.walls.length}_${renderWorld.maze.polygonBoundary?.length ?? 0}`;
+      if (cachedMazeKeyRef.current !== mazeKey) {
+        cachedMazeKeyRef.current = mazeKey;
+        lastTreadPosRef.current = {};
+        skinTrailTimerRef.current = {};
+        rebuildStaticCaches(renderWorld);
       }
 
       if (eventQueueRef.current.length > 0) {
@@ -462,23 +563,23 @@ export function TankCanvas({
 
       if (currMode === 'local' && syncCb) {
         syncTimerRef.current += dt;
-        const teamSig = world.teamScores ? `${world.teamScores.red}:${world.teamScores.blue}` : '';
-        const sig = `${world.phase}|${world.roundNumber}|${world.gameMode}|${teamSig}|${world.tanks
+        const teamSig = renderWorld.teamScores ? `${renderWorld.teamScores.red}:${renderWorld.teamScores.blue}` : '';
+        const sig = `${renderWorld.phase}|${renderWorld.roundNumber}|${renderWorld.gameMode}|${teamSig}|${renderWorld.tanks
           .map((t) => `${t.score}:${t.alive ? 1 : 0}:${t.activePowerUp ?? ''}:${t.powerUpAmmo}:${t.hasShield ? 1 : 0}`)
           .join(',')}`;
         if (sig !== lastHudSignatureRef.current || syncTimerRef.current >= 0.25) {
           lastHudSignatureRef.current = sig;
           syncTimerRef.current = 0;
-          syncCb({ ...world, tanks: world.tanks.map((t) => ({ ...t })) });
+          syncCb({ ...renderWorld, tanks: renderWorld.tanks.map((t) => ({ ...t })) });
         }
       }
 
       const timeSec = now * 0.001;
 
       // Update themed engine audio only for focused/primary player in active gameplay
-      if (currMode !== 'attract' && !isPaused && world.phase === 'PLAYING') {
+      if (currMode !== 'attract' && !isPaused && renderWorld.phase === 'PLAYING') {
         const engineTank =
-          (focusId ? world.tanks.find((t) => t.id === focusId) : world.tanks[0]) ?? null;
+          (focusId ? renderWorld.tanks.find((t) => t.id === focusId) : renderWorld.tanks[0]) ?? null;
         if (engineTank && engineTank.alive) {
           const speedRatio = Math.hypot(engineTank.vx, engineTank.vy) / TANK_SPEED;
           soundFx.updateEngine(true, speedRatio, engineTank.skinId ?? 'classic');
@@ -491,8 +592,8 @@ export function TankCanvas({
 
       // Stamp floor marks directly onto offscreen floor canvas + emit lightweight skin cosmetic trails
       const fCtx = floorCacheRef.current?.getContext('2d');
-      for (let i = 0; i < world.tanks.length; i += 1) {
-        const t = world.tanks[i];
+      for (let i = 0; i < renderWorld.tanks.length; i += 1) {
+        const t = renderWorld.tanks[i];
         if (!t.alive) continue;
         const skin = t.skinId ?? 'classic';
         const trailCfg = getSkinTrailConfig(skin);
@@ -653,9 +754,9 @@ export function TankCanvas({
       const availW = Math.max(200, viewW - sidePad * 2);
       const availH = Math.max(180, viewH - topPad - bottomPad);
 
-      const scale = Math.min(availW / world.maze.width, availH / world.maze.height);
-      const arenaW = world.maze.width * scale;
-      const arenaH = world.maze.height * scale;
+      const scale = Math.min(availW / renderWorld.maze.width, availH / renderWorld.maze.height);
+      const arenaW = renderWorld.maze.width * scale;
+      const arenaH = renderWorld.maze.height * scale;
       const offsetX = (viewW - arenaW) / 2 + (currMode === 'attract' ? viewW * 0.12 : 0);
       const offsetY = topPad + (availH - arenaH) / 2;
 
@@ -665,9 +766,9 @@ export function TankCanvas({
       ctx.translate(offsetX + shakeX, offsetY + shakeY);
       ctx.scale(scale, scale);
 
-      if (!world.maze.polygonBoundary) {
+      if (!renderWorld.maze.polygonBoundary) {
         ctx.fillStyle = 'rgba(28, 32, 38, 0.1)';
-        ctx.fillRect(6, 8, world.maze.width, world.maze.height);
+        ctx.fillRect(6, 8, renderWorld.maze.width, renderWorld.maze.height);
       }
 
       if (floorCacheRef.current) {
@@ -675,8 +776,8 @@ export function TankCanvas({
       }
 
       // Draw Control Zone (Chiếm Điểm) on the arena floor
-      if (world.controlZone) {
-        const cz = world.controlZone;
+      if (renderWorld.controlZone) {
+        const cz = renderWorld.controlZone;
         const ownerHex = cz.ownerColor ? TANK_PALETTES[cz.ownerColor].body : '#64748B';
         const capHex = cz.capturingColor ? TANK_PALETTES[cz.capturingColor].body : ownerHex;
 
@@ -717,8 +818,8 @@ export function TankCanvas({
       }
 
       // Draw CTF Home Base Pads under walls/tanks
-      if (world.flags) {
-        for (const flag of world.flags) {
+      if (renderWorld.flags) {
+        for (const flag of renderWorld.flags) {
           const teamHex = flag.team === 'red' ? '#D93829' : '#2563EB';
           ctx.save();
           ctx.translate(flag.homeX, flag.homeY);
@@ -736,8 +837,8 @@ export function TankCanvas({
         }
       }
 
-      for (let i = 0; i < world.powerUps.length; i += 1) {
-        const pu = world.powerUps[i];
+      for (let i = 0; i < renderWorld.powerUps.length; i += 1) {
+        const pu = renderWorld.powerUps[i];
         const meta = POWERUP_LABELS[pu.type];
         const bob = Math.sin(pu.bobPhase) * 2;
         ctx.save();
@@ -795,13 +896,13 @@ export function TankCanvas({
       }
 
       const ownerSkinMap = new Map<string, TankSkinId>();
-      for (let i = 0; i < world.tanks.length; i += 1) {
-        const tk = world.tanks[i];
+      for (let i = 0; i < renderWorld.tanks.length; i += 1) {
+        const tk = renderWorld.tanks[i];
         ownerSkinMap.set(tk.id, tk.skinId ?? 'classic');
       }
 
-      for (let i = 0; i < world.bullets.length; i += 1) {
-        const b = world.bullets[i];
+      for (let i = 0; i < renderWorld.bullets.length; i += 1) {
+        const b = renderWorld.bullets[i];
         const ownerSkin = ownerSkinMap.get(b.ownerId) ?? 'classic';
         drawThemedBullet(ctx, b, ownerSkin, timeSec);
       }
@@ -855,8 +956,8 @@ export function TankCanvas({
         ctx.restore();
       }
 
-      for (let i = 0; i < world.tanks.length; i += 1) {
-        const tank = world.tanks[i];
+      for (let i = 0; i < renderWorld.tanks.length; i += 1) {
+        const tank = renderWorld.tanks[i];
         if (!tank.alive) continue;
         const pal = TANK_PALETTES[tank.color as TankColorId];
         const isSelf = focusId && tank.id === focusId;
@@ -864,7 +965,7 @@ export function TankCanvas({
         ctx.save();
         ctx.translate(tank.x, tank.y);
 
-        if (tank.team && (world.gameMode === 'ctf' || world.gameMode === 'tdm')) {
+        if (tank.team && (renderWorld.gameMode === 'ctf' || renderWorld.gameMode === 'tdm')) {
           ctx.strokeStyle = tank.team === 'red' ? '#D93829' : '#2563EB';
           ctx.globalAlpha = 0.65;
           ctx.lineWidth = 2.6;
@@ -912,8 +1013,8 @@ export function TankCanvas({
       }
 
       // Draw CTF Flags (either at base, dropped on map, or carried by a tank)
-      if (world.flags) {
-        for (const flag of world.flags) {
+      if (renderWorld.flags) {
+        for (const flag of renderWorld.flags) {
           const teamHex = flag.team === 'red' ? '#D93829' : '#2563EB';
           const fx = flag.carrierId ? flag.x + 12 : flag.x;
           const fy = flag.carrierId ? flag.y - 12 : flag.y;

@@ -647,6 +647,8 @@ export type ServerMessage =
   | { type: 'room:error'; message: string }
   | {
       type: 'world:snapshot';
+      serverTime: number;
+      lastProcessedSeq?: Record<string, number>;
       world: Omit<GameWorldState, 'maze'> & { maze?: MazeData };
       events: GameEvent[];
     }

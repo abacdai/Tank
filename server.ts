@@ -33,6 +33,82 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.argv.incl
 const UDP_DISCOVERY_PORT = 41234;
 const INSTANCE_ID = `mt_${Math.random().toString(36).slice(2, 10)}`;
 
+export const FIXED_SIM_DT = 1 / 60;
+export const MAX_SIM_STEPS_PER_TICK = 5;
+export const SNAPSHOT_HZ = 50;
+const SNAPSHOT_INTERVAL_SEC = 1 / SNAPSHOT_HZ;
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+function serializeWorldForSnapshot(
+  world: GameWorldState,
+  includeMaze: boolean
+): Omit<GameWorldState, 'maze'> & { maze?: GameWorldState['maze'] } {
+  return {
+    tick: world.tick,
+    phase: world.phase,
+    phaseTimer: round2(world.phaseTimer),
+    roundNumber: world.roundNumber,
+    gameMode: world.gameMode,
+    config: world.config,
+    maze: includeMaze ? world.maze : undefined,
+    tanks: world.tanks.map((t) => ({
+      ...t,
+      x: round2(t.x),
+      y: round2(t.y),
+      angle: round4(t.angle),
+      vx: round2(t.vx),
+      vy: round2(t.vy),
+      cooldown: round2(t.cooldown),
+      recoil: round2(t.recoil),
+      invulnerableTimer: round2(t.invulnerableTimer),
+      respawnTimer: t.respawnTimer !== undefined ? round2(t.respawnTimer) : undefined,
+    })),
+    bullets: world.bullets.map((b) => ({
+      ...b,
+      x: round2(b.x),
+      y: round2(b.y),
+      vx: round2(b.vx),
+      vy: round2(b.vy),
+      ttl: round2(b.ttl),
+      selfGrace: round2(b.selfGrace),
+    })),
+    powerUps: world.powerUps.map((p) => ({
+      ...p,
+      x: round2(p.x),
+      y: round2(p.y),
+      bobPhase: round2(p.bobPhase),
+    })),
+    powerUpSpawnTimer: round2(world.powerUpSpawnTimer),
+    teamScores: world.teamScores,
+    controlZone: world.controlZone
+      ? {
+          ...world.controlZone,
+          progress: round4(world.controlZone.progress),
+          tickAccumulator: round2(world.controlZone.tickAccumulator),
+        }
+      : undefined,
+    flags: world.flags
+      ? world.flags.map((f) => ({
+          ...f,
+          x: round2(f.x),
+          y: round2(f.y),
+          returnTimer: round2(f.returnTimer),
+        }))
+      : undefined,
+    roundWinnerId: world.roundWinnerId,
+    roundWinnerName: world.roundWinnerName,
+    matchWinnerId: world.matchWinnerId,
+    matchWinnerName: world.matchWinnerName,
+  };
+}
+
 interface ConnectedClient {
   id: string;
   ws: WebSocket;
@@ -48,8 +124,11 @@ interface ServerRoom {
   config: MatchConfig;
   players: Array<RoomPlayerInfo & { clientId: string | null }>;
   inputs: Record<string, ClientInputState>;
+  pendingFire: Record<string, boolean>;
+  lastProcessedSeq: Record<string, number>;
   world: GameWorldState;
   lastStepAt: number;
+  simAccumulator: number;
   snapshotAccumulator: number;
   pendingEvents: GameEvent[];
   lastSentRound: number;
@@ -233,6 +312,8 @@ function removeClientFromRoom(client: ConnectedClient): void {
     const wasHost = room.players[idx].isHost;
     room.players.splice(idx, 1);
     delete room.inputs[client.id];
+    delete room.pendingFire[client.id];
+    delete room.lastProcessedSeq[client.id];
 
     if (room.world.phase !== 'WAITING') {
       const tank = room.world.tanks.find((t) => t.id === client.id);
@@ -326,8 +407,11 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       config,
       players: [player],
       inputs: {},
+      pendingFire: {},
+      lastProcessedSeq: {},
       world: createInitialWaitingWorld([player], config),
       lastStepAt: Date.now(),
+      simAccumulator: 0,
       snapshotAccumulator: 0,
       pendingEvents: [],
       lastSentRound: -1,
@@ -599,13 +683,19 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
 
     room.world = createWorld(seeds, room.config, 1);
     room.inputs = {};
+    room.pendingFire = {};
+    room.lastProcessedSeq = {};
     room.pendingEvents = [];
     room.lastSentRound = room.world.roundNumber;
     room.lastStepAt = Date.now();
+    room.simAccumulator = 0;
+    room.snapshotAccumulator = 0;
 
     const snap: ServerMessage = {
       type: 'world:snapshot',
-      world: room.world,
+      serverTime: Date.now(),
+      lastProcessedSeq: { ...room.lastProcessedSeq },
+      world: serializeWorldForSnapshot(room.world, true),
       events: [],
     };
     for (const p of room.players) {
@@ -620,52 +710,110 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
   }
 
   if (msg.type === 'input:update') {
+    const incomingSeq = Number(msg.seq ?? 0);
+    if (Number.isFinite(incomingSeq) && incomingSeq > 0) {
+      const prevSeq = room.lastProcessedSeq[client.id] ?? 0;
+      if (incomingSeq <= prevSeq) {
+        return;
+      }
+      room.lastProcessedSeq[client.id] = incomingSeq;
+    }
+
     const rawJx = Number(msg.input?.joyX ?? 0);
     const rawJy = Number(msg.input?.joyY ?? 0);
     const joyX = Number.isFinite(rawJx) ? Math.max(-1, Math.min(1, rawJx)) : 0;
     const joyY = Number.isFinite(rawJy) ? Math.max(-1, Math.min(1, rawJy)) : 0;
+    const firePressed = Boolean(msg.input?.fire);
+    if (firePressed) {
+      room.pendingFire[client.id] = true;
+    }
     room.inputs[client.id] = {
       up: Boolean(msg.input?.up),
       down: Boolean(msg.input?.down),
       left: Boolean(msg.input?.left),
       right: Boolean(msg.input?.right),
-      fire: Boolean(msg.input?.fire),
+      fire: firePressed,
       joyX,
       joyY,
     };
   }
 }
 
-// Authoritative 60Hz Simulation Loop across all active rooms
+// Authoritative Fixed-Timestep 60Hz Simulation Loop + Configurable Snapshot Rate
 setInterval(() => {
   const now = Date.now();
   for (const room of rooms.values()) {
     if (room.world.phase === 'WAITING' || room.world.phase === 'MATCH_END') {
       room.lastStepAt = now;
+      room.simAccumulator = 0;
       continue;
     }
 
-    const dt = Math.min((now - room.lastStepAt) / 1000, 0.05);
+    const elapsedSec = Math.min(Math.max((now - room.lastStepAt) / 1000, 0), 0.25);
     room.lastStepAt = now;
+    room.simAccumulator += elapsedSec;
+
     const prevPhase = room.world.phase;
-    const events = stepWorld(room.world, room.inputs, dt);
-    if (events.length > 0) {
-      room.pendingEvents.push(...events);
+    let steps = 0;
+    while (room.simAccumulator >= FIXED_SIM_DT && steps < MAX_SIM_STEPS_PER_TICK) {
+      room.simAccumulator -= FIXED_SIM_DT;
+      steps += 1;
+
+      const stepInputs: Record<string, ClientInputState> = {};
+      for (const [cid, inp] of Object.entries(room.inputs)) {
+        const latchedFire = room.pendingFire[cid];
+        stepInputs[cid] = latchedFire ? { ...inp, fire: true } : inp;
+        room.pendingFire[cid] = false;
+      }
+      for (const [cid, latched] of Object.entries(room.pendingFire)) {
+        if (latched && !stepInputs[cid]) {
+          stepInputs[cid] = {
+            up: false,
+            down: false,
+            left: false,
+            right: false,
+            fire: true,
+          };
+          room.pendingFire[cid] = false;
+        }
+      }
+
+      const events = stepWorld(room.world, stepInputs, FIXED_SIM_DT);
+      if (events.length > 0) {
+        room.pendingEvents.push(...events);
+      }
+      if (room.world.phase !== prevPhase) {
+        break;
+      }
     }
 
-    room.snapshotAccumulator += dt;
+    // Prevent spiral of death if process paused for long periods
+    if (steps >= MAX_SIM_STEPS_PER_TICK && room.simAccumulator > FIXED_SIM_DT * 2) {
+      room.simAccumulator = 0;
+    }
+
+    room.snapshotAccumulator += elapsedSec;
     const phaseChanged = room.world.phase !== prevPhase;
-    if (room.snapshotAccumulator >= 1 / 30 || room.pendingEvents.length > 0 || phaseChanged) {
-      room.snapshotAccumulator = 0;
+    if (
+      room.snapshotAccumulator >= SNAPSHOT_INTERVAL_SEC ||
+      room.pendingEvents.length > 0 ||
+      phaseChanged
+    ) {
+      if (room.snapshotAccumulator >= SNAPSHOT_INTERVAL_SEC) {
+        room.snapshotAccumulator %= SNAPSHOT_INTERVAL_SEC;
+      } else {
+        room.snapshotAccumulator = 0;
+      }
+
       const includeMaze = room.world.roundNumber !== room.lastSentRound || phaseChanged;
       room.lastSentRound = room.world.roundNumber;
 
-      const worldPayload = includeMaze
-        ? room.world
-        : { ...room.world, maze: undefined };
+      const worldPayload = serializeWorldForSnapshot(room.world, includeMaze);
 
       const payloadStr = JSON.stringify({
         type: 'world:snapshot',
+        serverTime: Date.now(),
+        lastProcessedSeq: { ...room.lastProcessedSeq },
         world: worldPayload,
         events: room.pendingEvents,
       } satisfies ServerMessage);
@@ -780,9 +928,12 @@ async function startServer(): Promise<void> {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
 
   wss.on('connection', (ws) => {
+    const rawSocket = (ws as unknown as { _socket?: { setNoDelay?: (noDelay: boolean) => void } })._socket;
+    rawSocket?.setNoDelay?.(true);
+
     const clientId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const client: ConnectedClient = {
       id: clientId,

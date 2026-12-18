@@ -32,10 +32,13 @@ import { createWorld } from './shared/tankEngine.ts';
 import { HotspotLobby } from './components/HotspotLobby.tsx';
 import { PlayerAvatar } from './components/PlayerAvatar.tsx';
 import { SkinShopModal } from './components/SkinShopModal.tsx';
-import { TankCanvas } from './components/TankCanvas.tsx';
+import { TankCanvas, type NetCanvasStats } from './components/TankCanvas.tsx';
 import { MrThankLogo, TankIcon } from './components/TankIcon.tsx';
 import { TouchControls } from './components/TouchControls.tsx';
 import { WelcomeModal } from './components/WelcomeModal.tsx';
+import { SnapshotBuffer } from './net/snapshotBuffer.ts';
+import { TankPredictor } from './net/prediction.ts';
+import { NetImpairmentSimulator, getNetSimConfig } from './net/netSim.ts';
 import { soundFx } from './utils/soundFx.ts';
 
 type ScreenMode = 'TITLE_MENU' | 'HOTSPOT_LOBBY' | 'PLAYING';
@@ -177,9 +180,31 @@ export default function App() {
   const [peers, setPeers] = useState<LocalDiscoveryPeer[]>([]);
   const [currentRoom, setCurrentRoom] = useState<RoomSummary | null>(null);
   const [myPlayerId, setMyPlayerId] = useState<string | null>(null);
+  const myPlayerIdRef = useRef<string | null>(null);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const pendingAutoJoinRef = useRef<string | null>(null);
   const seqRef = useRef(0);
+  const latestLanInputRef = useRef<ClientInputState>({ ...EMPTY_INPUT });
+  const idleResendLeftRef = useRef(0);
+
+  const netSimConfigRef = useRef(getNetSimConfig());
+  const netSimRef = useRef(new NetImpairmentSimulator(netSimConfigRef.current));
+  const snapshotBufferRef = useRef<SnapshotBuffer | null>(new SnapshotBuffer());
+  const predictorRef = useRef<TankPredictor | null>(new TankPredictor());
+  const netDebugStatsRef = useRef<NetCanvasStats>({
+    interpDelayMs: 100,
+    bufferSize: 0,
+    predErrorPx: 0,
+    pingMs: 0,
+  });
+  const [pingMs, setPingMs] = useState<number | null>(null);
+  const [debugHud, setDebugHud] = useState<NetCanvasStats>({
+    interpDelayMs: 100,
+    bufferSize: 0,
+    predErrorPx: 0,
+    pingMs: 0,
+  });
+
   const [viewportSize, setViewportSize] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 720,
@@ -259,6 +284,16 @@ export default function App() {
   const sendWs = useCallback((msg: ClientMessage) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
+      if ((msg.type === 'input:update' || msg.type === 'ping') && netSimRef.current.isActive) {
+        const allowDrop = msg.type === 'input:update';
+        netSimRef.current.schedule(allowDrop, () => {
+          const currentWs = wsRef.current;
+          if (currentWs && currentWs.readyState === WebSocket.OPEN) {
+            currentWs.send(JSON.stringify(msg));
+          }
+        });
+        return;
+      }
       ws.send(JSON.stringify(msg));
       return;
     }
@@ -283,15 +318,12 @@ export default function App() {
     }
   }, []);
 
-  // Giữ MỘT kết nối WebSocket duy nhất suốt thời gian ở sảnh Local và trong trận LAN.
-  // Effect chỉ phụ thuộc vào `needsWs` (boolean), KHÔNG phụ thuộc trực tiếp vào screen/playMode:
-  // nếu không, khi trận bắt đầu (screen: HOTSPOT_LOBBY -> PLAYING, playMode: solo -> lan) effect
-  // sẽ đóng kết nối cũ rồi mở kết nối mới => server xoá phòng và xe của người chơi biến mất.
-  const needsWs = screen === 'HOTSPOT_LOBBY' || (screen === 'PLAYING' && playMode === 'lan');
-  const inRoomRef = useRef(false);
+  const wantsLanWs =
+    screen === 'HOTSPOT_LOBBY' || (screen === 'PLAYING' && playMode === 'lan');
 
+  // Connect WebSocket when entering Hotspot Lobby or playing LAN
   useEffect(() => {
-    if (!needsWs) {
+    if (!wantsLanWs) {
       return;
     }
 
@@ -302,6 +334,110 @@ export default function App() {
 
     let closedByEffect = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingInterval: ReturnType<typeof setInterval> | null = null;
+
+    const handleServerMessage = (msg: ServerMessage) => {
+      if (msg.type === 'pong') {
+        const rtt = Math.max(0, performance.now() - msg.ts);
+        const prev = netDebugStatsRef.current.pingMs;
+        const smoothed = prev > 0 ? prev * 0.7 + rtt * 0.3 : rtt;
+        netDebugStatsRef.current.pingMs = smoothed;
+        setPingMs(Math.round(smoothed));
+      } else if (msg.type === 'rooms:list') {
+        setRooms(msg.rooms);
+        setPeers(msg.peers);
+      } else if (msg.type === 'room:joined') {
+        setCurrentRoom(msg.room);
+        setMyPlayerId(msg.playerId);
+        myPlayerIdRef.current = msg.playerId;
+        worldRef.current = msg.world;
+        snapshotBufferRef.current?.clear();
+        predictorRef.current?.reset();
+        if (msg.world.phase !== 'WAITING') {
+          predictorRef.current?.reconcile(msg.world, msg.playerId);
+        }
+        lastLanHudSigRef.current = '';
+        setHudWorld(msg.world);
+        setLobbyError(null);
+        if (msg.world.phase !== 'WAITING') {
+          setPlayMode('lan');
+          setPaused(false);
+          setScreen('PLAYING');
+        }
+      } else if (msg.type === 'room:updated') {
+        setCurrentRoom(msg.room);
+      } else if (msg.type === 'room:redirect') {
+        window.location.assign(msg.url);
+      } else if (msg.type === 'room:left') {
+        setCurrentRoom(null);
+        setMyPlayerId(null);
+        myPlayerIdRef.current = null;
+        snapshotBufferRef.current?.clear();
+        predictorRef.current?.reset();
+        setPingMs(null);
+        lastLanHudSigRef.current = '';
+        setScreen('HOTSPOT_LOBBY');
+      } else if (msg.type === 'room:error') {
+        setLobbyError(msg.message);
+      } else if (msg.type === 'world:snapshot') {
+        const prevMaze = worldRef.current?.maze;
+        const nextWorld: GameWorldState | null = msg.world.maze
+          ? (msg.world as GameWorldState)
+          : prevMaze
+            ? { ...msg.world, maze: prevMaze }
+            : null;
+        if (!nextWorld) return;
+
+        worldRef.current = nextWorld;
+        snapshotBufferRef.current?.push(
+          nextWorld,
+          msg.serverTime ?? Date.now(),
+          performance.now(),
+          msg.lastProcessedSeq
+        );
+        const selfId = myPlayerIdRef.current;
+        if (selfId) {
+          predictorRef.current?.reconcile(
+            nextWorld,
+            selfId,
+            msg.lastProcessedSeq?.[selfId]
+          );
+        }
+
+        if (msg.events.length > 0) {
+          eventQueueRef.current.push(...msg.events);
+        }
+
+        const teamSig = nextWorld.teamScores
+          ? `${nextWorld.teamScores.red}:${nextWorld.teamScores.blue}`
+          : '';
+        const hudSig = `${nextWorld.roundNumber}|${nextWorld.phase}|${nextWorld.gameMode}|${teamSig}|${nextWorld.tanks
+          .map(
+            (t) =>
+              `${t.id}:${t.score}:${t.alive ? 1 : 0}:${t.activePowerUp ?? ''}:${t.hasShield ? 1 : 0}`
+          )
+          .join(',')}`;
+        if (hudSig !== lastLanHudSigRef.current) {
+          lastLanHudSigRef.current = hudSig;
+          setHudWorld(nextWorld);
+        }
+
+        setPlayMode('lan');
+        setScreen((prev) => {
+          if (prev === 'HOTSPOT_LOBBY') {
+            keyInputP1Ref.current = { ...EMPTY_INPUT };
+            keyInputP2Ref.current = { ...EMPTY_INPUT };
+            touchInputRef.current = { ...EMPTY_INPUT };
+            touchInputP2Ref.current = { ...EMPTY_INPUT };
+            latestLanInputRef.current = { ...EMPTY_INPUT };
+            lastSentInputRef.current = { ts: 0, digitalKey: '', joyX: 0, joyY: 0 };
+            setPaused(false);
+            return 'PLAYING';
+          }
+          return prev;
+        });
+      }
+    };
 
     const connect = () => {
       if (closedByEffect) return;
@@ -311,9 +447,11 @@ export default function App() {
 
       ws.onopen = () => {
         setWsConnected(true);
-        // Chỉ xoá thông báo "đang kết nối lại", giữ nguyên thông báo mất kết nối / lỗi khác
-        setLobbyError((prev) => (prev && prev.startsWith('Đang kết nối lại') ? null : prev));
+        setLobbyError(null);
         ws.send(JSON.stringify({ type: 'rooms:subscribe' } satisfies ClientMessage));
+
+        // Initial RTT ping sample
+        sendWs({ type: 'ping', ts: performance.now() });
 
         if (pendingWsQueueRef.current.length > 0) {
           const queued = pendingWsQueueRef.current.splice(0, pendingWsQueueRef.current.length);
@@ -325,12 +463,6 @@ export default function App() {
         if (pendingAutoJoinRef.current) {
           const code = pendingAutoJoinRef.current;
           pendingAutoJoinRef.current = null;
-          try {
-            // Xoá ?room=... khỏi URL để tải lại trang không tự vào lại phòng cũ
-            window.history.replaceState({}, '', window.location.pathname);
-          } catch {
-            // Ignore
-          }
           ws.send(
             JSON.stringify({
               type: 'room:join',
@@ -351,114 +483,48 @@ export default function App() {
           return;
         }
 
-        if (msg.type === 'rooms:list') {
-          setRooms(msg.rooms);
-          setPeers(msg.peers);
-        } else if (msg.type === 'room:joined') {
-          inRoomRef.current = true;
-          lastSentInputRef.current = { ts: 0, digitalKey: '', joyX: 0, joyY: 0 };
-          setCurrentRoom(msg.room);
-          setMyPlayerId(msg.playerId);
-          worldRef.current = msg.world;
-          lastLanHudSigRef.current = '';
-          setHudWorld(msg.world);
-          setLobbyError(null);
-          if (msg.world.phase !== 'WAITING') {
-            setPlayMode('lan');
-            setPaused(false);
-            setScreen('PLAYING');
-          }
-        } else if (msg.type === 'room:updated') {
-          setCurrentRoom(msg.room);
-        } else if (msg.type === 'room:redirect') {
-          window.location.assign(msg.url);
-        } else if (msg.type === 'room:left') {
-          inRoomRef.current = false;
-          setCurrentRoom(null);
-          setMyPlayerId(null);
-          lastLanHudSigRef.current = '';
-          setScreen('HOTSPOT_LOBBY');
-        } else if (msg.type === 'room:error') {
-          setLobbyError(msg.message);
-        } else if (msg.type === 'world:snapshot') {
-          const prevMaze = worldRef.current?.maze;
-          const nextWorld: GameWorldState | null = msg.world.maze
-            ? (msg.world as GameWorldState)
-            : prevMaze
-              ? { ...msg.world, maze: prevMaze }
-              : null;
-          if (!nextWorld) return;
-
-          worldRef.current = nextWorld;
-          if (msg.events.length > 0) {
-            eventQueueRef.current.push(...msg.events);
-          }
-
-          const teamSig = nextWorld.teamScores
-            ? `${nextWorld.teamScores.red}:${nextWorld.teamScores.blue}`
-            : '';
-          const hudSig = `${nextWorld.roundNumber}|${nextWorld.phase}|${nextWorld.gameMode}|${teamSig}|${nextWorld.tanks
-            .map(
-              (t) =>
-                `${t.id}:${t.score}:${t.alive ? 1 : 0}:${t.activePowerUp ?? ''}:${t.hasShield ? 1 : 0}`
-            )
-            .join(',')}`;
-          if (hudSig !== lastLanHudSigRef.current) {
-            lastLanHudSigRef.current = hudSig;
-            setHudWorld(nextWorld);
-          }
-
-          setPlayMode('lan');
-          setScreen((prev) => {
-            if (prev === 'HOTSPOT_LOBBY') {
-              setPaused(false);
-              return 'PLAYING';
-            }
-            return prev;
+        if (
+          (msg.type === 'world:snapshot' || msg.type === 'pong') &&
+          netSimRef.current.isActive
+        ) {
+          const allowDrop = msg.type === 'world:snapshot';
+          netSimRef.current.schedule(allowDrop, () => {
+            if (!closedByEffect) handleServerMessage(msg);
           });
+          return;
         }
+
+        handleServerMessage(msg);
       };
 
       ws.onclose = () => {
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-        }
         setWsConnected(false);
-        if (closedByEffect) return;
-
-        // Kết nối rớt bất ngờ: server đã loại người chơi khỏi phòng (kết nối mới = id mới).
-        // Đưa người chơi về sảnh với thông báo rõ ràng thay vì kẹt ở màn hình trận đấu cũ.
-        if (inRoomRef.current) {
-          inRoomRef.current = false;
-          lastLanHudSigRef.current = '';
-          setCurrentRoom(null);
-          setMyPlayerId(null);
-          setPaused(false);
-          setScreen('HOTSPOT_LOBBY');
-          setLobbyError('Mất kết nối với máy chủ nên bạn đã rời phòng. Hãy vào lại phòng.');
+        if (!closedByEffect) {
+          reconnectTimer = setTimeout(connect, 1500);
         }
-        reconnectTimer = setTimeout(connect, 1500);
-      };
-
-      ws.onerror = () => {
-        // onclose sẽ được gọi ngay sau đó và xử lý kết nối lại
       };
     };
 
     connect();
+    pingInterval = setInterval(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        sendWs({ type: 'ping', ts: performance.now() });
+      }
+    }, 1000);
 
     return () => {
       closedByEffect = true;
-      inRoomRef.current = false;
       clearInterval(netInterval);
+      if (pingInterval) clearInterval(pingInterval);
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      netSimRef.current.dispose();
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
       setWsConnected(false);
     };
-  }, [needsWs, fetchNetworkInfo]);
+  }, [wantsLanWs, fetchNetworkInfo, sendWs]);
 
   // Start Solo vs Bots
   const startSoloMatch = useCallback(
@@ -581,6 +647,13 @@ export default function App() {
       p1.right = p1.right || keyInputP2Ref.current.right;
       p1.fire = p1.fire || keyInputP2Ref.current.fire;
 
+      latestLanInputRef.current = p1;
+      if (myPlayerIdRef.current) {
+        localInputsRef.current = { [myPlayerIdRef.current]: p1, p1 };
+      } else {
+        localInputsRef.current = { p1 };
+      }
+
       const digitalKey = `${p1.up ? 1 : 0}${p1.down ? 1 : 0}${p1.left ? 1 : 0}${p1.right ? 1 : 0}${p1.fire ? 1 : 0}`;
       const joyX = p1.joyX ?? 0;
       const joyY = p1.joyY ?? 0;
@@ -592,11 +665,52 @@ export default function App() {
 
       if (digitalChanged || joyReset || (joyMoved && now - prev.ts >= 32)) {
         lastSentInputRef.current = { ts: now, digitalKey, joyX, joyY };
+        const isActive =
+          p1.up || p1.down || p1.left || p1.right || p1.fire || Math.hypot(joyX, joyY) > 0.14;
+        idleResendLeftRef.current = isActive ? 3 : 2;
         seqRef.current += 1;
         sendWs({ type: 'input:update', input: p1, seq: seqRef.current });
       }
     }
   }, [playMode, sendWs]);
+
+  // 20Hz LAN input keepalive while holding keys/joystick (+ trailing idle packets for packet-loss safety)
+  useEffect(() => {
+    if (screen !== 'PLAYING' || playMode !== 'lan' || paused) return;
+
+    const timer = setInterval(() => {
+      const inp = latestLanInputRef.current;
+      const isActive =
+        inp.up ||
+        inp.down ||
+        inp.left ||
+        inp.right ||
+        inp.fire ||
+        Math.hypot(inp.joyX ?? 0, inp.joyY ?? 0) > 0.14;
+
+      if (isActive) {
+        idleResendLeftRef.current = 3;
+      } else if (idleResendLeftRef.current > 0) {
+        idleResendLeftRef.current -= 1;
+      } else {
+        return;
+      }
+
+      seqRef.current += 1;
+      sendWs({ type: 'input:update', input: inp, seq: seqRef.current });
+    }, 50);
+
+    return () => clearInterval(timer);
+  }, [screen, playMode, paused, sendWs]);
+
+  // Throttled ?netdebug=1 telemetry HUD refresh
+  useEffect(() => {
+    if (!netSimConfigRef.current.debug || screen !== 'PLAYING' || playMode !== 'lan') return;
+    const timer = setInterval(() => {
+      setDebugHud({ ...netDebugStatsRef.current });
+    }, 200);
+    return () => clearInterval(timer);
+  }, [screen, playMode]);
 
   // Global keyboard bindings + window blur guard
   useEffect(() => {
@@ -730,6 +844,10 @@ export default function App() {
       sendWs({ type: 'room:leave' });
       setCurrentRoom(null);
       setMyPlayerId(null);
+      myPlayerIdRef.current = null;
+      snapshotBufferRef.current?.clear();
+      predictorRef.current?.reset();
+      setPingMs(null);
     }
     setPaused(false);
     initAttractWorld();
@@ -741,6 +859,10 @@ export default function App() {
       sendWs({ type: 'room:leave' });
       setCurrentRoom(null);
       setMyPlayerId(null);
+      myPlayerIdRef.current = null;
+      snapshotBufferRef.current?.clear();
+      predictorRef.current?.reset();
+      setPingMs(null);
       setPaused(false);
       setScreen('HOTSPOT_LOBBY');
     } else {
@@ -929,6 +1051,10 @@ export default function App() {
               paused={paused}
               onLocalWorldSync={setHudWorld}
               focusTankId={focusTankId}
+              snapshotBufferRef={playMode === 'lan' ? snapshotBufferRef : undefined}
+              predictorRef={playMode === 'lan' ? predictorRef : undefined}
+              currentSeqRef={playMode === 'lan' ? seqRef : undefined}
+              netDebugStatsRef={playMode === 'lan' ? netDebugStatsRef : undefined}
             />
           </div>
 
@@ -1050,6 +1176,19 @@ export default function App() {
                   · Đích {hudWorld.config.targetScore}
                 </span>
               )}
+              {playMode === 'lan' && pingMs !== null && (
+                <span
+                  className={`rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2 py-1 font-mono-tabular text-[11px] font-bold sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                    pingMs < 60
+                      ? 'text-[#059669]'
+                      : pingMs < 130
+                        ? 'text-[#D97706]'
+                        : 'text-[#D93829]'
+                  }`}
+                >
+                  {pingMs} ms
+                </span>
+              )}
               {playMode === 'lan' && currentRoom && (
                 <span className="hidden rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2.5 py-1.5 font-mono-tabular text-xs font-bold text-[#1C2026] md:inline-block">
                   Phòng #{currentRoom.code}
@@ -1096,6 +1235,22 @@ export default function App() {
               dualPlayer={playMode === 'duel2p'}
               rotatedLandscape={isAutoRotatedLandscape}
             />
+          )}
+
+          {netSimConfigRef.current.debug && playMode === 'lan' && (
+            <div className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-lg border border-[#1C2026]/20 bg-[#1C2026]/85 px-2.5 py-1.5 font-mono-tabular text-[11px] text-[#F7F4ED] shadow-md sm:bottom-4 sm:left-4">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <span>PING {Math.round(debugHud.pingMs)}ms</span>
+                <span>INTERP {Math.round(debugHud.interpDelayMs)}ms</span>
+                <span>BUF {debugHud.bufferSize}</span>
+                <span>ERR {debugHud.predErrorPx.toFixed(1)}px</span>
+                {netSimRef.current.isActive && (
+                  <span className="text-[#FCD34D]">
+                    SIM {netSimConfigRef.current.lagMs}±{netSimConfigRef.current.jitterMs}ms · {netSimConfigRef.current.lossPct}%
+                  </span>
+                )}
+              </div>
+            </div>
           )}
 
           {hudWorld?.phase === 'ROUND_END' && (
