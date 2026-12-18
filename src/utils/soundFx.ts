@@ -268,10 +268,11 @@ class SoundEffects {
     osc.stop(now + 0.25);
   }
 
-  public playExplosion(): void {
+  public playExplosion(killerSkinId?: TankSkinId): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const profile = this.getProfile(killerSkinId);
 
     const bufferSize = Math.floor(ctx.sampleRate * 0.36);
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
@@ -289,7 +290,7 @@ class SoundEffects {
     filter.frequency.exponentialRampToValueAtTime(90, now + 0.34);
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.32, now);
+    gain.gain.setValueAtTime(0.3, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
 
     noise.connect(filter);
@@ -302,12 +303,55 @@ class SoundEffects {
     sub.type = 'sine';
     sub.frequency.setValueAtTime(115, now);
     sub.frequency.exponentialRampToValueAtTime(28, now + 0.28);
-    subGain.gain.setValueAtTime(0.28, now);
+    subGain.gain.setValueAtTime(0.26, now);
     subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     sub.connect(subGain);
     subGain.connect(ctx.destination);
     sub.start(now);
     sub.stop(now + 0.29);
+
+    if (profile === 'santa') {
+      this.playSleighBell(ctx, now);
+      this.playSleighBell(ctx, now + 0.08);
+      this.playSleighBell(ctx, now + 0.16);
+    } else if (profile === 'electric') {
+      const zap = ctx.createOscillator();
+      const zapG = ctx.createGain();
+      zap.type = 'sawtooth';
+      zap.frequency.setValueAtTime(960, now);
+      zap.frequency.exponentialRampToValueAtTime(220, now + 0.09);
+      zap.frequency.exponentialRampToValueAtTime(540, now + 0.18);
+      zapG.gain.setValueAtTime(0.11, now);
+      zapG.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+      zap.connect(zapG);
+      zapG.connect(ctx.destination);
+      zap.start(now);
+      zap.stop(now + 0.22);
+    } else if (profile === 'scifi') {
+      const beam = ctx.createOscillator();
+      const beamG = ctx.createGain();
+      beam.type = 'sine';
+      beam.frequency.setValueAtTime(880, now);
+      beam.frequency.exponentialRampToValueAtTime(135, now + 0.26);
+      beamG.gain.setValueAtTime(0.12, now);
+      beamG.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
+      beam.connect(beamG);
+      beamG.connect(ctx.destination);
+      beam.start(now);
+      beam.stop(now + 0.28);
+    } else if (profile === 'kart') {
+      const pop = ctx.createOscillator();
+      const popG = ctx.createGain();
+      pop.type = 'triangle';
+      pop.frequency.setValueAtTime(420, now + 0.03);
+      pop.frequency.exponentialRampToValueAtTime(780, now + 0.18);
+      popG.gain.setValueAtTime(0.12, now + 0.03);
+      popG.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+      pop.connect(popG);
+      popG.connect(ctx.destination);
+      pop.start(now + 0.03);
+      pop.stop(now + 0.22);
+    }
   }
 
   public playPickup(): void {
@@ -371,10 +415,16 @@ class SoundEffects {
     for (const ev of events) {
       if (ev.type === 'shot') this.playShot(ev.skinId);
       else if (ev.type === 'bounce') this.playBounce();
-      else if (ev.type === 'explosion') this.playExplosion();
+      else if (ev.type === 'explosion') this.playExplosion(ev.killerSkinId ?? ev.skinId);
       else if (ev.type === 'laser') this.playLaser();
       else if (ev.type === 'pickup') this.playPickup();
-      else if (ev.type === 'shield_break') this.playShieldBreak();
+      else if (ev.type === 'capture') {
+        if (ev.message?.includes('+1') || ev.message?.includes('Ghi điểm')) {
+          this.playRoundWin();
+        } else {
+          this.playPickup();
+        }
+      } else if (ev.type === 'shield_break') this.playShieldBreak();
       else if (ev.type === 'round_end' || ev.type === 'match_end') {
         if (ev.winnerId) this.playRoundWin();
       }

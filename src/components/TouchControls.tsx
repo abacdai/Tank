@@ -236,8 +236,8 @@ export function TouchControls({
 
   if (dualPlayer) {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex items-end justify-between px-3 sm:bottom-5 sm:px-6">
-        <div className="flex items-end gap-2 sm:gap-3">
+      <div className="pointer-events-none absolute inset-x-0 bottom-1.5 z-30 flex items-end justify-between px-1.5 sm:bottom-3 sm:px-3">
+        <div className="flex items-end gap-1.5 sm:gap-2.5">
           <JoystickPad
             accentHex="#D93829"
             compact
@@ -253,7 +253,7 @@ export function TouchControls({
           />
         </div>
 
-        <div className="flex items-end gap-2 sm:gap-3">
+        <div className="flex items-end gap-1.5 sm:gap-2.5">
           <FireButton
             bgClass="border-[#1E3A8A] bg-[#2563EB] hover:bg-[#1D4ED8]"
             compact
@@ -273,7 +273,7 @@ export function TouchControls({
   }
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex items-end justify-between px-5 sm:bottom-6 sm:px-8">
+    <div className="pointer-events-none absolute inset-x-0 bottom-1.5 z-30 flex items-end justify-between px-2 sm:bottom-3.5 sm:px-4">
       <JoystickPad
         accentHex="#D93829"
         rotatedLandscape={rotatedLandscape}

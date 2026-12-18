@@ -2,14 +2,17 @@ import type {
   BulletState,
   ClientInputState,
   GameEvent,
+  GameModeId,
   GameWorldState,
   LaserSegment,
   MatchConfig,
   MazeData,
+  MazePoint,
   PowerUpItem,
   PowerUpType,
   TankColorId,
   TankState,
+  TeamId,
   WallRect,
 } from './gameTypes.ts';
 import { TANK_COLOR_ORDER } from './gameTypes.ts';
@@ -31,7 +34,68 @@ function genId(prefix: string): string {
   return `${prefix}_${nextEntityCounter}_${Math.floor(Math.random() * 10000)}`;
 }
 
-export function getMazeDimensions(scale: MatchConfig['mazeScale'], playerCount: number): { cols: number; rows: number } {
+interface PolyEdge {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  nx: number;
+  ny: number;
+}
+
+function buildPolygonEdges(poly?: MazePoint[]): PolyEdge[] {
+  if (!poly || poly.length < 3) return [];
+  let cx = 0;
+  let cy = 0;
+  for (const p of poly) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= poly.length;
+  cy /= poly.length;
+
+  const edges: PolyEdge[] = [];
+  for (let i = 0; i < poly.length; i += 1) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    let nx = -dy / len;
+    let ny = dx / len;
+    if ((cx - a.x) * nx + (cy - a.y) * ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    edges.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y, nx, ny });
+  }
+  return edges;
+}
+
+function isPointInsidePolygon(px: number, py: number, edges: PolyEdge[], margin = 0): boolean {
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    const d = (px - e.ax) * e.nx + (py - e.ay) * e.ny;
+    if (d < margin) return false;
+  }
+  return true;
+}
+
+export function getMazeDimensions(
+  scale: MatchConfig['mazeScale'],
+  playerCount: number,
+  gameMode: GameModeId = 'classic'
+): { cols: number; rows: number } {
+  if (playerCount > 4) {
+    const extra = playerCount - 4;
+    return {
+      cols: Math.min(24, 12 + Math.ceil(extra * 0.7)),
+      rows: Math.min(16, 8 + Math.floor(extra * 0.5)),
+    };
+  }
+  if (gameMode === 'ctf') {
+    return scale === 'large' ? { cols: 13, rows: 8 } : { cols: 12, rows: 7 };
+  }
   if (scale === 'compact') {
     return { cols: 8, rows: 6 };
   }
@@ -41,7 +105,11 @@ export function getMazeDimensions(scale: MatchConfig['mazeScale'], playerCount: 
   return { cols: 10, rows: 7 };
 }
 
-export function generateMaze(cols: number, rows: number): MazeData {
+export function generateMaze(
+  cols: number,
+  rows: number,
+  options?: { clearCenterRadius?: number; ctfClear?: boolean }
+): MazeData {
   const hWalls: boolean[][] = Array.from({ length: rows + 1 }, () =>
     Array.from({ length: cols }, () => true)
   );
@@ -98,19 +166,63 @@ export function generateMaze(cols: number, rows: number): MazeData {
     }
   }
 
-  // Open ~24% of remaining interior walls to create loops and ricochet corridors
   for (let r = 1; r < rows; r += 1) {
     for (let c = 0; c < cols; c += 1) {
-      if (hWalls[r][c] && Math.random() < 0.24) {
+      if (hWalls[r][c] && Math.random() < 0.25) {
         hWalls[r][c] = false;
       }
     }
   }
   for (let r = 0; r < rows; r += 1) {
     for (let c = 1; c < cols; c += 1) {
-      if (vWalls[r][c] && Math.random() < 0.24) {
+      if (vWalls[r][c] && Math.random() < 0.25) {
         vWalls[r][c] = false;
       }
+    }
+  }
+
+  const width = cols * CELL_SIZE;
+  const height = rows * CELL_SIZE;
+
+  // Clear interior walls around center Control Point plaza
+  if (options?.clearCenterRadius) {
+    const cx = width / 2;
+    const cy = height / 2;
+    const clearR = options.clearCenterRadius;
+    for (let r = 1; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const wx = (c + 0.5) * CELL_SIZE;
+        const wy = r * CELL_SIZE;
+        if ((wx - cx) ** 2 + (wy - cy) ** 2 < clearR * clearR) {
+          hWalls[r][c] = false;
+        }
+      }
+    }
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 1; c < cols; c += 1) {
+        const wx = c * CELL_SIZE;
+        const wy = (r + 0.5) * CELL_SIZE;
+        if ((wx - cx) ** 2 + (wy - cy) ** 2 < clearR * clearR) {
+          vWalls[r][c] = false;
+        }
+      }
+    }
+  }
+
+  // Clear small area immediately around Red and Blue CTF flag bases
+  if (options?.ctfClear) {
+    const midR = Math.floor(rows / 2);
+    if (midR > 0) {
+      hWalls[midR][0] = false;
+      hWalls[midR][cols - 1] = false;
+    }
+    if (midR + 1 < rows) {
+      hWalls[midR + 1][0] = false;
+      hWalls[midR + 1][cols - 1] = false;
+    }
+    if (cols > 2) {
+      vWalls[midR][1] = false;
+      vWalls[midR][cols - 1] = false;
     }
   }
 
@@ -121,11 +233,147 @@ export function generateMaze(cols: number, rows: number): MazeData {
     rows,
     cellSize: CELL_SIZE,
     wallThickness: WALL_THICKNESS,
-    width: cols * CELL_SIZE,
-    height: rows * CELL_SIZE,
+    width,
+    height,
     hWalls,
     vWalls,
     walls,
+  };
+}
+
+function generatePolygonMaze(sides: number): MazeData {
+  const radius = 335 + Math.max(0, sides - 4) * 34;
+  const pad = 24;
+  const cols = Math.ceil(((radius + pad) * 2) / CELL_SIZE);
+  const rows = cols;
+  const width = cols * CELL_SIZE;
+  const height = rows * CELL_SIZE;
+  const cx = width / 2;
+  const cy = height / 2;
+
+  const polygonBoundary: MazePoint[] = Array.from({ length: sides }, (_, i) => {
+    const theta = -Math.PI / 2 + (i * 2 * Math.PI) / sides;
+    return {
+      x: Number((cx + Math.cos(theta) * radius).toFixed(2)),
+      y: Number((cy + Math.sin(theta) * radius).toFixed(2)),
+    };
+  });
+
+  const edges = buildPolygonEdges(polygonBoundary);
+
+  const validCell: boolean[][] = Array.from({ length: rows }, (_, r) =>
+    Array.from({ length: cols }, (_, c) =>
+      isPointInsidePolygon((c + 0.5) * CELL_SIZE, (r + 0.5) * CELL_SIZE, edges, 18)
+    )
+  );
+
+  const hWalls: boolean[][] = Array.from({ length: rows + 1 }, () =>
+    Array.from({ length: cols }, () => false)
+  );
+  const vWalls: boolean[][] = Array.from({ length: rows }, () =>
+    Array.from({ length: cols + 1 }, () => false)
+  );
+
+  // Set interior walls between pairs of valid cells to true initially
+  for (let r = 1; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      if (validCell[r - 1][c] && validCell[r][c]) {
+        hWalls[r][c] = true;
+      }
+    }
+  }
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 1; c < cols; c += 1) {
+      if (validCell[r][c - 1] && validCell[r][c]) {
+        vWalls[r][c] = true;
+      }
+    }
+  }
+
+  const visited: boolean[][] = Array.from({ length: rows }, () =>
+    Array.from({ length: cols }, () => false)
+  );
+  const startC = Math.floor(cols / 2);
+  const startR = Math.floor(rows / 2);
+  const stack: Array<{ c: number; r: number }> = [{ c: startC, r: startR }];
+  visited[startR][startC] = true;
+
+  const dirs = [
+    { dc: 0, dr: -1, wallType: 'h', wr: 0, wc: 0 },
+    { dc: 1, dr: 0, wallType: 'v', wr: 0, wc: 1 },
+    { dc: 0, dr: 1, wallType: 'h', wr: 1, wc: 0 },
+    { dc: -1, dr: 0, wallType: 'v', wr: 0, wc: 0 },
+  ] as const;
+
+  while (stack.length > 0) {
+    const curr = stack[stack.length - 1];
+    const neighbors: Array<{ nc: number; nr: number; wallType: 'h' | 'v'; wr: number; wc: number }> = [];
+    for (const d of dirs) {
+      const nc = curr.c + d.dc;
+      const nr = curr.r + d.dr;
+      if (nc >= 0 && nc < cols && nr >= 0 && nr < rows && validCell[nr][nc] && !visited[nr][nc]) {
+        neighbors.push({
+          nc,
+          nr,
+          wallType: d.wallType,
+          wr: curr.r + d.wr,
+          wc: curr.c + d.wc,
+        });
+      }
+    }
+    if (neighbors.length === 0) {
+      stack.pop();
+    } else {
+      const chosen = neighbors[Math.floor(Math.random() * neighbors.length)];
+      if (chosen.wallType === 'h') hWalls[chosen.wr][chosen.wc] = false;
+      else vWalls[chosen.wr][chosen.wc] = false;
+      visited[chosen.nr][chosen.nc] = true;
+      stack.push({ c: chosen.nc, r: chosen.nr });
+    }
+  }
+
+  // Open ~32% of interior walls and trim walls too close to angled polygon borders
+  const borderMargin = 42;
+  for (let r = 1; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      if (!hWalls[r][c]) continue;
+      const x1 = c * CELL_SIZE;
+      const x2 = (c + 1) * CELL_SIZE;
+      const wy = r * CELL_SIZE;
+      const keep =
+        Math.random() >= 0.32 &&
+        isPointInsidePolygon(x1, wy, edges, borderMargin) &&
+        isPointInsidePolygon(x2, wy, edges, borderMargin);
+      if (!keep) hWalls[r][c] = false;
+    }
+  }
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 1; c < cols; c += 1) {
+      if (!vWalls[r][c]) continue;
+      const wx = c * CELL_SIZE;
+      const y1 = r * CELL_SIZE;
+      const y2 = (r + 1) * CELL_SIZE;
+      const keep =
+        Math.random() >= 0.32 &&
+        isPointInsidePolygon(wx, y1, edges, borderMargin) &&
+        isPointInsidePolygon(wx, y2, edges, borderMargin);
+      if (!keep) vWalls[r][c] = false;
+    }
+  }
+
+  const walls = buildWallRects(cols, rows, CELL_SIZE, WALL_THICKNESS, hWalls, vWalls);
+
+  return {
+    cols,
+    rows,
+    cellSize: CELL_SIZE,
+    wallThickness: WALL_THICKNESS,
+    width,
+    height,
+    hWalls,
+    vWalls,
+    walls,
+    polygonBoundary,
   };
 }
 
@@ -191,61 +439,156 @@ export interface PlayerSeed {
   id: string;
   name: string;
   color?: TankColorId;
+  team?: TeamId;
   avatarId?: TankState['avatarId'];
   skinId?: TankState['skinId'];
   isBot?: boolean;
   botDifficulty?: 'normal' | 'hard';
 }
 
-function getSpawnCells(cols: number, rows: number, count: number): Array<{ c: number; r: number; angle: number }> {
-  const candidates = [
+interface SpawnPoint {
+  x: number;
+  y: number;
+  angle: number;
+}
+
+function getPolygonSpawns(poly: MazePoint[], cx: number, cy: number): SpawnPoint[] {
+  const n = poly.length;
+  const sinHalf = Math.sin(Math.PI / n) || 0.4;
+  return poly.map((v) => {
+    const dx = cx - v.x;
+    const dy = cy - v.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const pull = Math.min(dist * 0.28, 36 / sinHalf);
+    const sx = v.x + (dx / dist) * pull;
+    const sy = v.y + (dy / dist) * pull;
+    return {
+      x: sx,
+      y: sy,
+      angle: Math.atan2(cy - sy, cx - sx),
+    };
+  });
+}
+
+function getSpawnPoints(
+  maze: MazeData,
+  players: Array<{ team?: TeamId }>,
+  gameMode: GameModeId
+): SpawnPoint[] {
+  if (maze.polygonBoundary && maze.polygonBoundary.length >= players.length) {
+    return getPolygonSpawns(maze.polygonBoundary, maze.width / 2, maze.height / 2);
+  }
+
+  const cols = maze.cols;
+  const rows = maze.rows;
+  const cs = maze.cellSize;
+
+  if (gameMode === 'ctf' || gameMode === 'tdm') {
+    const redRows = [Math.floor(rows / 2), 0, rows - 1, Math.max(0, Math.floor(rows / 4)), Math.min(rows - 1, Math.floor((rows * 3) / 4))];
+    const blueRows = [Math.floor(rows / 2), rows - 1, 0, Math.min(rows - 1, Math.floor((rows * 3) / 4)), Math.max(0, Math.floor(rows / 4))];
+    let rIdx = 0;
+    let bIdx = 0;
+    return players.map((p) => {
+      if (p.team === 'blue') {
+        const rr = blueRows[bIdx % blueRows.length];
+        const cc = Math.max(0, cols - 1 - Math.floor(bIdx / blueRows.length));
+        bIdx += 1;
+        return { x: (cc + 0.5) * cs, y: (rr + 0.5) * cs, angle: Math.PI };
+      }
+      const rr = redRows[rIdx % redRows.length];
+      const cc = Math.min(cols - 1, Math.floor(rIdx / redRows.length));
+      rIdx += 1;
+      return { x: (cc + 0.5) * cs, y: (rr + 0.5) * cs, angle: 0 };
+    });
+  }
+
+  const perimeterCandidates: Array<{ c: number; r: number; angle: number }> = [
     { c: 0, r: 0, angle: 0.45 },
     { c: cols - 1, r: rows - 1, angle: Math.PI + 0.45 },
     { c: cols - 1, r: 0, angle: Math.PI - 0.45 },
     { c: 0, r: rows - 1, angle: -0.45 },
+    { c: Math.floor(cols / 2), r: 0, angle: Math.PI / 2 },
+    { c: Math.floor(cols / 2), r: rows - 1, angle: -Math.PI / 2 },
+    { c: 0, r: Math.floor(rows / 2), angle: 0 },
+    { c: cols - 1, r: Math.floor(rows / 2), angle: Math.PI },
   ];
 
-  // Add extra spread cells if needed
-  const allCells: Array<{ c: number; r: number }> = [];
-  for (let r = 0; r < rows; r += 1) {
-    for (let c = 0; c < cols; c += 1) {
-      allCells.push({ c, r });
-    }
+  if (players.length > perimeterCandidates.length) {
+    const ring: Array<{ c: number; r: number }> = [];
+    for (let c = 0; c < cols; c += 1) ring.push({ c, r: 0 });
+    for (let r = 1; r < rows; r += 1) ring.push({ c: cols - 1, r });
+    for (let c = cols - 2; c >= 0; c -= 1) ring.push({ c, r: rows - 1 });
+    for (let r = rows - 2; r >= 1; r -= 1) ring.push({ c: 0, r });
+    const cx = (cols * cs) / 2;
+    const cy = (rows * cs) / 2;
+    return players.map((_, i) => {
+      const slot = ring[Math.floor((i * ring.length) / players.length) % ring.length];
+      const sx = (slot.c + 0.5) * cs;
+      const sy = (slot.r + 0.5) * cs;
+      return { x: sx, y: sy, angle: Math.atan2(cy - sy, cx - sx) };
+    });
   }
 
-  const chosen: Array<{ c: number; r: number; angle: number }> = [];
-  const shuffledCandidates = [...candidates].sort(() => Math.random() - 0.5);
-  for (let i = 0; i < count; i += 1) {
-    if (i < shuffledCandidates.length) {
-      chosen.push(shuffledCandidates[i]);
-    } else {
-      const rand = allCells[Math.floor(Math.random() * allCells.length)];
-      chosen.push({ c: rand.c, r: rand.r, angle: Math.random() * Math.PI * 2 });
-    }
+  const chosen: SpawnPoint[] = [];
+  for (let i = 0; i < players.length; i += 1) {
+    const slot = perimeterCandidates[i % perimeterCandidates.length];
+    chosen.push({
+      x: (slot.c + 0.5) * cs,
+      y: (slot.r + 0.5) * cs,
+      angle: slot.angle,
+    });
   }
   return chosen;
 }
 
-export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNumber = 1): GameWorldState {
-  const { cols, rows } = getMazeDimensions(config.mazeScale, players.length);
-  const maze = generateMaze(cols, rows);
-  const spawns = getSpawnCells(cols, rows, players.length);
+function buildArenaMaze(config: MatchConfig, playerCount: number): MazeData {
+  const mode: GameModeId = config.gameMode ?? 'classic';
+  if (mode === 'classic' && playerCount > 4) {
+    return generatePolygonMaze(playerCount);
+  }
+  const { cols, rows } = getMazeDimensions(config.mazeScale, playerCount, mode);
+  return generateMaze(cols, rows, {
+    clearCenterRadius: mode === 'control' ? 76 : undefined,
+    ctfClear: mode === 'ctf',
+  });
+}
 
-  const tanks: TankState[] = players.map((p, idx) => {
+export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNumber = 1): GameWorldState {
+  const gameMode: GameModeId = config.gameMode ?? 'classic';
+  const maze = buildArenaMaze(config, players.length);
+
+  const normalizedPlayers = players.map((p, idx) => ({
+    ...p,
+    team:
+      gameMode === 'ctf' || gameMode === 'tdm'
+        ? p.team ?? (idx % 2 === 0 ? 'red' : 'blue')
+        : undefined,
+  }));
+
+  const spawns = getSpawnPoints(maze, normalizedPlayers, gameMode);
+
+  const tanks: TankState[] = normalizedPlayers.map((p, idx) => {
     const sp = spawns[idx];
-    const color = p.color ?? TANK_COLOR_ORDER[idx % TANK_COLOR_ORDER.length];
+    const color =
+      gameMode === 'ctf' || gameMode === 'tdm'
+        ? p.team === 'blue'
+          ? 'cobalt'
+          : 'crimson'
+        : p.color ?? TANK_COLOR_ORDER[idx % TANK_COLOR_ORDER.length];
     return {
       id: p.id,
       name: p.name,
       color,
+      team: p.team,
       avatarId: p.avatarId ?? 'commander',
       skinId: p.skinId ?? 'classic',
-      x: (sp.c + 0.5) * maze.cellSize,
-      y: (sp.r + 0.5) * maze.cellSize,
+      x: sp.x,
+      y: sp.y,
       angle: sp.angle,
       vx: 0,
       vy: 0,
       alive: true,
+      respawnTimer: 0,
       score: 0,
       isBot: Boolean(p.isBot),
       botDifficulty: p.botDifficulty ?? 'normal',
@@ -255,21 +598,67 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
       maxBullets: MAX_STANDARD_BULLETS,
       cooldown: 0,
       recoil: 0,
-      invulnerableTimer: 0.5,
+      invulnerableTimer: 0.6,
     };
   });
+
+  const midRowY = (Math.floor(maze.rows / 2) + 0.5) * maze.cellSize;
+  const redHomeX = 0.5 * maze.cellSize;
+  const blueHomeX = (maze.cols - 0.5) * maze.cellSize;
 
   return {
     tick: 0,
     phase: 'PLAYING',
     phaseTimer: 0,
     roundNumber,
-    config,
+    gameMode,
+    config: { ...config, gameMode },
     maze,
     tanks,
     bullets: [],
     powerUps: [],
     powerUpSpawnTimer: 3.5,
+    teamScores: gameMode === 'ctf' || gameMode === 'tdm' ? { red: 0, blue: 0 } : undefined,
+    controlZone:
+      gameMode === 'control'
+        ? {
+            x: maze.width / 2,
+            y: maze.height / 2,
+            radius: 66,
+            ownerId: null,
+            ownerColor: null,
+            capturingId: null,
+            capturingColor: null,
+            progress: 0,
+            contested: false,
+            tickAccumulator: 0,
+          }
+        : undefined,
+    flags:
+      gameMode === 'ctf'
+        ? [
+            {
+              team: 'red',
+              x: redHomeX,
+              y: midRowY,
+              homeX: redHomeX,
+              homeY: midRowY,
+              carrierId: null,
+              atHome: true,
+              returnTimer: 0,
+            },
+            {
+              team: 'blue',
+              x: blueHomeX,
+              y: midRowY,
+              homeX: blueHomeX,
+              homeY: midRowY,
+              carrierId: null,
+              atHome: true,
+              returnTimer: 0,
+            },
+          ]
+        : undefined,
     roundWinnerId: null,
     roundWinnerName: null,
     matchWinnerId: null,
@@ -278,9 +667,8 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
 }
 
 export function startNextRound(world: GameWorldState): void {
-  const { cols, rows } = getMazeDimensions(world.config.mazeScale, world.tanks.length);
-  const maze = generateMaze(cols, rows);
-  const spawns = getSpawnCells(cols, rows, world.tanks.length);
+  const maze = buildArenaMaze(world.config, world.tanks.length);
+  const spawns = getSpawnPoints(maze, world.tanks, world.gameMode);
 
   world.maze = maze;
   world.roundNumber += 1;
@@ -294,18 +682,19 @@ export function startNextRound(world: GameWorldState): void {
 
   world.tanks.forEach((tank, idx) => {
     const sp = spawns[idx];
-    tank.x = (sp.c + 0.5) * maze.cellSize;
-    tank.y = (sp.r + 0.5) * maze.cellSize;
+    tank.x = sp.x;
+    tank.y = sp.y;
     tank.angle = sp.angle;
     tank.vx = 0;
     tank.vy = 0;
     tank.alive = true;
+    tank.respawnTimer = 0;
     tank.activePowerUp = null;
     tank.powerUpAmmo = 0;
     tank.hasShield = false;
     tank.cooldown = 0.25;
     tank.recoil = 0;
-    tank.invulnerableTimer = 0.5;
+    tank.invulnerableTimer = 0.6;
   });
 }
 
@@ -438,6 +827,79 @@ function castRayAgainstWalls(
   return bestHit;
 }
 
+function resolveCircleVsPolygon(
+  x: number,
+  y: number,
+  r: number,
+  edges: PolyEdge[]
+): { x: number; y: number } {
+  let rx = x;
+  let ry = y;
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    const signedDist = (rx - e.ax) * e.nx + (ry - e.ay) * e.ny;
+    if (signedDist < r) {
+      const push = r - signedDist;
+      rx += e.nx * push;
+      ry += e.ny * push;
+    }
+  }
+  return { x: rx, y: ry };
+}
+
+function castRayAgainstPolygon(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  edges: PolyEdge[],
+  expand: number
+): RayHit | null {
+  if (edges.length === 0) return null;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let bestT = 1.00001;
+  let bestHit: RayHit | null = null;
+
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    const denom = dx * e.nx + dy * e.ny;
+    if (denom >= -1e-8) continue;
+    const dist0 = (x1 - e.ax) * e.nx + (y1 - e.ay) * e.ny;
+    let t = (expand - dist0) / denom;
+    if (dist0 < expand) {
+      t = 0;
+    }
+    if (t >= 0 && t < bestT) {
+      bestT = t;
+      bestHit = {
+        t,
+        x: x1 + dx * t,
+        y: y1 + dy * t,
+        nx: e.nx,
+        ny: e.ny,
+      };
+    }
+  }
+  return bestHit;
+}
+
+function castRayCombined(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  walls: WallRect[],
+  edges: PolyEdge[],
+  expand: number
+): RayHit | null {
+  const wHit = castRayAgainstWalls(x1, y1, x2, y2, walls, expand);
+  const pHit = castRayAgainstPolygon(x1, y1, x2, y2, edges, expand);
+  if (!wHit) return pHit;
+  if (!pHit) return wHit;
+  return wHit.t <= pHit.t ? wHit : pHit;
+}
+
 function segmentCircleDistanceSq(
   x1: number,
   y1: number,
@@ -494,7 +956,6 @@ function findMazeNextCell(
     const r = Math.floor(curr / cols);
     const c = curr % cols;
 
-    // Up
     if (r > 0 && !maze.hWalls[r][c]) {
       const ni = (r - 1) * cols + c;
       if (!visited[ni]) {
@@ -504,7 +965,6 @@ function findMazeNextCell(
         queue.push(ni);
       }
     }
-    // Down
     if (r < rows - 1 && !maze.hWalls[r + 1][c]) {
       const ni = (r + 1) * cols + c;
       if (!visited[ni]) {
@@ -514,7 +974,6 @@ function findMazeNextCell(
         queue.push(ni);
       }
     }
-    // Left
     if (c > 0 && !maze.vWalls[r][c]) {
       const ni = r * cols + (c - 1);
       if (!visited[ni]) {
@@ -524,7 +983,6 @@ function findMazeNextCell(
         queue.push(ni);
       }
     }
-    // Right
     if (c < cols - 1 && !maze.vWalls[r][c + 1]) {
       const ni = r * cols + (c + 1);
       if (!visited[ni]) {
@@ -561,14 +1019,25 @@ function hasLineOfSight(
   x2: number,
   y2: number,
   walls: WallRect[],
-  radius = 3
+  radius = 3,
+  edges: PolyEdge[] = []
 ): boolean {
-  const hit = castRayAgainstWalls(x1, y1, x2, y2, walls, radius);
+  const hit = castRayCombined(x1, y1, x2, y2, walls, edges, radius);
   return hit === null;
 }
 
-// Compute smart bot input for AI tanks
-export function computeBotInput(world: GameWorldState, bot: TankState): ClientInputState {
+function areAllies(world: GameWorldState, a: TankState, b: TankState): boolean {
+  if (a.id === b.id) return false;
+  if (world.gameMode !== 'ctf' && world.gameMode !== 'tdm') return false;
+  return Boolean(a.team && b.team && a.team === b.team);
+}
+
+// Compute smart bot input for AI tanks across all 4 modes
+export function computeBotInput(
+  world: GameWorldState,
+  bot: TankState,
+  polyEdges: PolyEdge[] = []
+): ClientInputState {
   const input: ClientInputState = {
     up: false,
     down: false,
@@ -579,10 +1048,11 @@ export function computeBotInput(world: GameWorldState, bot: TankState): ClientIn
 
   if (!bot.alive) return input;
 
-  const enemies = world.tanks.filter((t) => t.alive && t.id !== bot.id);
+  const enemies = world.tanks.filter(
+    (t) => t.alive && t.id !== bot.id && !areAllies(world, bot, t)
+  );
   if (enemies.length === 0) return input;
 
-  // Find nearest enemy
   let nearestEnemy = enemies[0];
   let nearestDistSq = Infinity;
   for (const e of enemies) {
@@ -595,11 +1065,12 @@ export function computeBotInput(world: GameWorldState, bot: TankState): ClientIn
     }
   }
 
-  // Danger check: look for nearby incoming bullets
   let threatBullet: BulletState | null = null;
   let threatDistSq = 125 * 125;
   for (const b of world.bullets) {
     if (b.ownerId === bot.id && b.selfGrace > 0) continue;
+    const owner = world.tanks.find((t) => t.id === b.ownerId);
+    if (owner && areAllies(world, bot, owner)) continue;
     const dx = bot.x - b.x;
     const dy = bot.y - b.y;
     const dSq = dx * dx + dy * dy;
@@ -616,8 +1087,31 @@ export function computeBotInput(world: GameWorldState, bot: TankState): ClientIn
   let targetX = nearestEnemy.x;
   let targetY = nearestEnemy.y;
 
-  // Seek powerup if close and bot has none
-  if (!bot.activePowerUp && !bot.hasShield && world.powerUps.length > 0) {
+  // Mode-specific objective steering
+  if (world.gameMode === 'control' && world.controlZone) {
+    const cz = world.controlZone;
+    const czDistSq = (cz.x - bot.x) ** 2 + (cz.y - bot.y) ** 2;
+    if (cz.ownerId !== bot.id && nearestDistSq > 160 * 160) {
+      targetX = cz.x;
+      targetY = cz.y;
+    } else if (cz.ownerId === bot.id && czDistSq > cz.radius * cz.radius * 0.7) {
+      targetX = cz.x;
+      targetY = cz.y;
+    }
+  } else if (world.gameMode === 'ctf' && world.flags && bot.team) {
+    const enemyFlag = world.flags.find((f) => f.team !== bot.team);
+    const ownFlag = world.flags.find((f) => f.team === bot.team);
+    if (enemyFlag?.carrierId === bot.id && ownFlag) {
+      targetX = ownFlag.homeX;
+      targetY = ownFlag.homeY;
+    } else if (ownFlag && !ownFlag.atHome && !ownFlag.carrierId) {
+      targetX = ownFlag.x;
+      targetY = ownFlag.y;
+    } else if (enemyFlag && !enemyFlag.carrierId && nearestDistSq > 150 * 150) {
+      targetX = enemyFlag.x;
+      targetY = enemyFlag.y;
+    }
+  } else if (!bot.activePowerUp && !bot.hasShield && world.powerUps.length > 0) {
     const p = world.powerUps[0];
     const pDistSq = (p.x - bot.x) ** 2 + (p.y - bot.y) ** 2;
     if (pDistSq < nearestDistSq * 0.9) {
@@ -629,18 +1123,23 @@ export function computeBotInput(world: GameWorldState, bot: TankState): ClientIn
   const targetC = clamp(Math.floor(targetX / world.maze.cellSize), 0, world.maze.cols - 1);
   const targetR = clamp(Math.floor(targetY / world.maze.cellSize), 0, world.maze.rows - 1);
 
-  const directEnemySight = hasLineOfSight(bot.x, bot.y, nearestEnemy.x, nearestEnemy.y, world.maze.walls, 4);
+  const directEnemySight = hasLineOfSight(
+    bot.x,
+    bot.y,
+    nearestEnemy.x,
+    nearestEnemy.y,
+    world.maze.walls,
+    4,
+    polyEdges
+  );
 
   let steerAngle = bot.angle;
 
   if (threatBullet) {
-    // Dodge perpendicular to bullet velocity
     const bAngle = Math.atan2(threatBullet.vy, threatBullet.vx);
-    const dodgeA = bAngle + Math.PI / 2;
-    steerAngle = dodgeA;
+    steerAngle = bAngle + Math.PI / 2;
     input.up = true;
-  } else if (directEnemySight && nearestDistSq < 360 * 360) {
-    // Aim directly at enemy!
+  } else if (directEnemySight && nearestDistSq < 350 * 350 && world.gameMode !== 'ctf') {
     steerAngle = Math.atan2(nearestEnemy.y - bot.y, nearestEnemy.x - bot.x);
     if (nearestDistSq > 140 * 140) {
       input.up = true;
@@ -664,18 +1163,19 @@ export function computeBotInput(world: GameWorldState, bot: TankState): ClientIn
   if (angleDiff > 0.1) input.right = true;
   else if (angleDiff < -0.1) input.left = true;
 
-  // Firing logic: fire when aimed at enemy or bouncing shot threatens enemy (avoid suicide!)
   if (bot.cooldown <= 0) {
-    if (directEnemySight && Math.abs(normalizeAngle(Math.atan2(nearestEnemy.y - bot.y, nearestEnemy.x - bot.x) - bot.angle)) < 0.24) {
+    if (
+      directEnemySight &&
+      Math.abs(normalizeAngle(Math.atan2(nearestEnemy.y - bot.y, nearestEnemy.x - bot.x) - bot.angle)) < 0.25
+    ) {
       input.fire = true;
     } else if (bot.activePowerUp === 'MISSILE') {
       input.fire = true;
     } else if (bot.botDifficulty === 'hard' && Math.random() < 0.03) {
-      // Check 1-bounce bank shot opportunity without immediate wall bounce back into self
       const muzzleDist = BARREL_LENGTH + 6;
       const mx = bot.x + Math.cos(bot.angle) * muzzleDist;
       const my = bot.y + Math.sin(bot.angle) * muzzleDist;
-      const hit = castRayAgainstWalls(bot.x, bot.y, mx, my, world.maze.walls, 4);
+      const hit = castRayCombined(bot.x, bot.y, mx, my, world.maze.walls, polyEdges, 4);
       if (!hit) {
         input.fire = true;
       }
@@ -688,7 +1188,8 @@ export function computeBotInput(world: GameWorldState, bot: TankState): ClientIn
 function fireWeapon(
   world: GameWorldState,
   tank: TankState,
-  events: GameEvent[]
+  events: GameEvent[],
+  polyEdges: PolyEdge[]
 ): void {
   const activeOwnedBullets = world.bullets.filter((b) => b.ownerId === tank.id && b.kind === 'standard').length;
 
@@ -706,14 +1207,14 @@ function fireWeapon(
     let sx = targetX;
     let sy = targetY;
 
-    // Prevent shooting through walls when barrel touches a wall
-    const wallHit = castRayAgainstWalls(tank.x, tank.y, targetX, targetY, world.maze.walls, radius);
+    const wallHit = castRayCombined(tank.x, tank.y, targetX, targetY, world.maze.walls, polyEdges, radius);
     if (wallHit) {
       const safeT = Math.max(0.05, wallHit.t - 0.05);
       sx = tank.x + (targetX - tank.x) * safeT;
       sy = tank.y + (targetY - tank.y) * safeT;
-      if (wallHit.nx !== 0) vx = -vx;
-      if (wallHit.ny !== 0) vy = -vy;
+      const dot = vx * wallHit.nx + vy * wallHit.ny;
+      vx -= 2 * dot * wallHit.nx;
+      vy -= 2 * dot * wallHit.ny;
     }
 
     world.bullets.push({
@@ -740,12 +1241,10 @@ function fireWeapon(
     tank.powerUpAmmo -= 1;
     if (tank.powerUpAmmo <= 0) tank.activePowerUp = null;
 
-    // Raycast bouncing laser beam up to 4 bounces
     const segments: LaserSegment[] = [];
     let rx = tank.x + Math.cos(tank.angle) * (TANK_RADIUS + 2);
     let ry = tank.y + Math.sin(tank.angle) * (TANK_RADIUS + 2);
-    // Guard against barrel inside wall
-    const barrelCheck = castRayAgainstWalls(tank.x, tank.y, rx, ry, world.maze.walls, 2);
+    const barrelCheck = castRayCombined(tank.x, tank.y, rx, ry, world.maze.walls, polyEdges, 2);
     if (barrelCheck) {
       rx = tank.x + (rx - tank.x) * Math.max(0.1, barrelCheck.t - 0.05);
       ry = tank.y + (ry - tank.y) * Math.max(0.1, barrelCheck.t - 0.05);
@@ -758,20 +1257,20 @@ function fireWeapon(
     for (let b = 0; b < 5 && remainingLen > 10; b += 1) {
       const endX = rx + dx * remainingLen;
       const endY = ry + dy * remainingLen;
-      const hit = castRayAgainstWalls(rx, ry, endX, endY, world.maze.walls, 2);
+      const hit = castRayCombined(rx, ry, endX, endY, world.maze.walls, polyEdges, 2);
       const segEndX = hit ? hit.x : endX;
       const segEndY = hit ? hit.y : endY;
 
       segments.push({ x1: rx, y1: ry, x2: segEndX, y2: segEndY });
 
-      // Check tank hits along segment
       for (const other of world.tanks) {
         if (!other.alive) continue;
         if (b === 0 && other.id === tank.id) continue;
         if (!world.config.friendlyFire && other.id === tank.id) continue;
+        if (areAllies(world, tank, other)) continue;
         const { distSq } = segmentCircleDistanceSq(rx, ry, segEndX, segEndY, other.x, other.y);
         if (distSq <= (TANK_RADIUS + 2) ** 2) {
-          damageTank(world, other, events);
+          damageTank(world, other, events, tank);
         }
       }
 
@@ -780,8 +1279,9 @@ function fireWeapon(
       remainingLen -= segLen;
       rx = segEndX + hit.nx * 1.5;
       ry = segEndY + hit.ny * 1.5;
-      if (hit.nx !== 0) dx = -dx;
-      if (hit.ny !== 0) dy = -dy;
+      const dot = dx * hit.nx + dy * hit.ny;
+      dx -= 2 * dot * hit.nx;
+      dy -= 2 * dot * hit.ny;
     }
 
     events.push({
@@ -858,7 +1358,6 @@ function fireWeapon(
     return;
   }
 
-  // Standard shell
   if (activeOwnedBullets >= tank.maxBullets) {
     return;
   }
@@ -876,8 +1375,37 @@ function fireWeapon(
   });
 }
 
-function damageTank(world: GameWorldState, tank: TankState, events: GameEvent[]): void {
+function finishMatchWithWinner(
+  world: GameWorldState,
+  events: GameEvent[],
+  winnerId: string,
+  winnerName: string,
+  color: TankColorId,
+  x: number,
+  y: number
+): void {
+  world.phase = 'MATCH_END';
+  world.matchWinnerId = winnerId;
+  world.matchWinnerName = winnerName;
+  events.push({
+    id: genId('ev'),
+    type: 'match_end',
+    x,
+    y,
+    winnerId,
+    winnerName,
+    color,
+  });
+}
+
+function damageTank(
+  world: GameWorldState,
+  tank: TankState,
+  events: GameEvent[],
+  attacker?: TankState
+): void {
   if (!tank.alive || tank.invulnerableTimer > 0) return;
+  const killerSkinId = attacker?.skinId;
 
   if (tank.hasShield) {
     tank.hasShield = false;
@@ -888,33 +1416,78 @@ function damageTank(world: GameWorldState, tank: TankState, events: GameEvent[])
       x: tank.x,
       y: tank.y,
       color: tank.color,
+      killerSkinId,
     });
     return;
   }
 
   tank.alive = false;
+  if (world.gameMode !== 'classic') {
+    tank.respawnTimer = 2.4;
+  }
+
+  // Drop carried flag in CTF
+  if (world.gameMode === 'ctf' && world.flags) {
+    for (const flag of world.flags) {
+      if (flag.carrierId === tank.id) {
+        flag.carrierId = null;
+        flag.atHome = false;
+        flag.x = tank.x;
+        flag.y = tank.y;
+        flag.returnTimer = 9.0;
+      }
+    }
+  }
+
+  // Team Deathmatch kill scoring
+  if (
+    world.gameMode === 'tdm' &&
+    world.teamScores &&
+    attacker &&
+    attacker.id !== tank.id &&
+    attacker.team &&
+    attacker.team !== tank.team
+  ) {
+    attacker.score += 1;
+    world.teamScores[attacker.team] += 1;
+    if (world.teamScores[attacker.team] >= world.config.targetScore) {
+      finishMatchWithWinner(
+        world,
+        events,
+        attacker.team,
+        attacker.team === 'red' ? 'Đội Đỏ' : 'Đội Xanh',
+        attacker.team === 'red' ? 'crimson' : 'cobalt',
+        tank.x,
+        tank.y
+      );
+    }
+  }
+
   events.push({
     id: genId('ev'),
     type: 'explosion',
     x: tank.x,
     y: tank.y,
     color: tank.color,
+    skinId: tank.skinId,
+    killerSkinId,
   });
 }
 
-function spawnPowerUp(world: GameWorldState): void {
+function spawnPowerUp(world: GameWorldState, polyEdges: PolyEdge[]): void {
   if (!world.config.powerUpsEnabled) return;
-  if (world.powerUps.length >= 3) return;
+  if (world.powerUps.length >= 4) return;
 
   const types: PowerUpType[] = ['LASER', 'TRIPLE', 'MISSILE', 'GATLING', 'SHIELD'];
   const chosenType = types[Math.floor(Math.random() * types.length)];
 
-  // Pick a cell away from tanks
-  for (let attempt = 0; attempt < 12; attempt += 1) {
+  for (let attempt = 0; attempt < 18; attempt += 1) {
     const c = Math.floor(Math.random() * world.maze.cols);
     const r = Math.floor(Math.random() * world.maze.rows);
     const px = (c + 0.5) * world.maze.cellSize;
     const py = (r + 0.5) * world.maze.cellSize;
+
+    if (polyEdges.length > 0 && !isPointInsidePolygon(px, py, polyEdges, 42)) continue;
 
     const tooClose = world.tanks.some((t) => t.alive && (t.x - px) ** 2 + (t.y - py) ** 2 < 65 * 65);
     const occupied = world.powerUps.some((p) => (p.x - px) ** 2 + (p.y - py) ** 2 < 45 * 45);
@@ -944,26 +1517,23 @@ export function stepWorld(
     return events;
   }
 
+  const polyEdges = buildPolygonEdges(world.maze.polygonBoundary);
+
   if (world.phase === 'ROUND_END') {
     world.phaseTimer -= dt;
-    // Let surviving bullets keep bouncing cleanly for visual continuity
-    stepBulletsOnly(world, dt, events);
+    stepBulletsOnly(world, dt, events, polyEdges);
     if (world.phaseTimer <= 0) {
-      // Check if someone reached target score
       const matchWinner = world.tanks.find((t) => t.score >= world.config.targetScore);
       if (matchWinner) {
-        world.phase = 'MATCH_END';
-        world.matchWinnerId = matchWinner.id;
-        world.matchWinnerName = matchWinner.name;
-        events.push({
-          id: genId('ev'),
-          type: 'match_end',
-          x: world.maze.width / 2,
-          y: world.maze.height / 2,
-          winnerId: matchWinner.id,
-          winnerName: matchWinner.name,
-          color: matchWinner.color,
-        });
+        finishMatchWithWinner(
+          world,
+          events,
+          matchWinner.id,
+          matchWinner.name,
+          matchWinner.color,
+          world.maze.width / 2,
+          world.maze.height / 2
+        );
       } else {
         startNextRound(world);
       }
@@ -971,28 +1541,54 @@ export function stepWorld(
     return events;
   }
 
-  // PLAYING phase
   // 1. Powerup spawn timer
   world.powerUpSpawnTimer -= dt;
   if (world.powerUpSpawnTimer <= 0) {
-    spawnPowerUp(world);
-    world.powerUpSpawnTimer = 6.5 + Math.random() * 4;
+    spawnPowerUp(world, polyEdges);
+    world.powerUpSpawnTimer = 6.0 + Math.random() * 4;
   }
 
-  // 2. Step tanks
+  // 2. Respawn timer for non-classic continuous modes
+  if (world.gameMode !== 'classic') {
+    const spawns = getSpawnPoints(world.maze, world.tanks, world.gameMode);
+    for (let i = 0; i < world.tanks.length; i += 1) {
+      const tank = world.tanks[i];
+      if (tank.alive) continue;
+      tank.respawnTimer = (tank.respawnTimer ?? 2.2) - dt;
+      if (tank.respawnTimer <= 0) {
+        const sp = spawns[i % spawns.length];
+        tank.alive = true;
+        tank.respawnTimer = 0;
+        tank.x = sp.x;
+        tank.y = sp.y;
+        tank.angle = sp.angle;
+        tank.vx = 0;
+        tank.vy = 0;
+        tank.activePowerUp = null;
+        tank.powerUpAmmo = 0;
+        tank.hasShield = false;
+        tank.cooldown = 0.25;
+        tank.invulnerableTimer = 1.6;
+      }
+    }
+  }
+
+  // 3. Step alive tanks
   for (const tank of world.tanks) {
     if (!tank.alive) continue;
     if (tank.cooldown > 0) tank.cooldown = Math.max(0, tank.cooldown - dt);
     if (tank.recoil > 0) tank.recoil = Math.max(0, tank.recoil - dt * 6);
     if (tank.invulnerableTimer > 0) tank.invulnerableTimer = Math.max(0, tank.invulnerableTimer - dt);
 
-    const inp = tank.isBot ? computeBotInput(world, tank) : (inputsByTankId[tank.id] ?? {
-      up: false,
-      down: false,
-      left: false,
-      right: false,
-      fire: false,
-    });
+    const inp = tank.isBot
+      ? computeBotInput(world, tank, polyEdges)
+      : (inputsByTankId[tank.id] ?? {
+          up: false,
+          down: false,
+          left: false,
+          right: false,
+          fire: false,
+        });
 
     const joyX = inp.joyX ?? 0;
     const joyY = inp.joyY ?? 0;
@@ -1026,19 +1622,24 @@ export function stepWorld(
     tank.x += tank.vx * dt;
     tank.y += tank.vy * dt;
 
-    // Resolve tank vs walls (3 passes for rock-solid corner sliding)
     for (let pass = 0; pass < 3; pass += 1) {
       for (let wIdx = 0; wIdx < world.maze.walls.length; wIdx += 1) {
         const res = resolveCircleVsWall(tank.x, tank.y, TANK_RADIUS, world.maze.walls[wIdx]);
         tank.x = res.x;
         tank.y = res.y;
       }
-      tank.x = clamp(tank.x, TANK_RADIUS + WALL_THICKNESS / 2, world.maze.width - TANK_RADIUS - WALL_THICKNESS / 2);
-      tank.y = clamp(tank.y, TANK_RADIUS + WALL_THICKNESS / 2, world.maze.height - TANK_RADIUS - WALL_THICKNESS / 2);
+      if (polyEdges.length > 0) {
+        const pRes = resolveCircleVsPolygon(tank.x, tank.y, TANK_RADIUS, polyEdges);
+        tank.x = pRes.x;
+        tank.y = pRes.y;
+      } else {
+        tank.x = clamp(tank.x, TANK_RADIUS + WALL_THICKNESS / 2, world.maze.width - TANK_RADIUS - WALL_THICKNESS / 2);
+        tank.y = clamp(tank.y, TANK_RADIUS + WALL_THICKNESS / 2, world.maze.height - TANK_RADIUS - WALL_THICKNESS / 2);
+      }
     }
 
     if (inp.fire && tank.cooldown <= 0) {
-      fireWeapon(world, tank, events);
+      fireWeapon(world, tank, events, polyEdges);
     }
   }
 
@@ -1094,14 +1695,179 @@ export function stepWorld(
     }
   }
 
-  // 3. Step bullets + ricochet + tank hits
-  stepBulletsOnly(world, dt, events);
+  // 4. Step bullets + ricochet + tank hits
+  stepBulletsOnly(world, dt, events, polyEdges);
 
-  // 4. Check round over condition (<= 1 tank alive in a 2+ tank match)
-  if (world.tanks.length >= 2) {
+  // 5. Mode-specific win / objective logic
+  if (world.gameMode === 'control' && world.controlZone) {
+    const cz = world.controlZone;
+    const inside = world.tanks.filter(
+      (t) => t.alive && (t.x - cz.x) ** 2 + (t.y - cz.y) ** 2 <= cz.radius ** 2
+    );
+
+    if (inside.length >= 2) {
+      cz.contested = true;
+    } else if (inside.length === 0) {
+      cz.contested = false;
+      cz.capturingId = null;
+      cz.capturingColor = null;
+      if (!cz.ownerId) {
+        cz.progress = Math.max(0, cz.progress - dt * 0.25);
+      }
+    } else {
+      cz.contested = false;
+      const occ = inside[0];
+      if (cz.ownerId === occ.id) {
+        cz.progress = 1;
+        cz.capturingId = null;
+        cz.tickAccumulator += dt / 2.2;
+        if (cz.tickAccumulator >= 1) {
+          cz.tickAccumulator -= 1;
+          occ.score += 1;
+          events.push({
+            id: genId('ev'),
+            type: 'capture',
+            x: cz.x,
+            y: cz.y,
+            color: occ.color,
+            message: '+1 Điểm!',
+          });
+          if (occ.score >= world.config.targetScore) {
+            finishMatchWithWinner(world, events, occ.id, occ.name, occ.color, cz.x, cz.y);
+          }
+        }
+      } else if (!cz.ownerId && (cz.capturingId === null || cz.capturingId === occ.id)) {
+        cz.capturingId = occ.id;
+        cz.capturingColor = occ.color;
+        cz.progress = Math.min(1, cz.progress + dt / 1.7);
+        if (cz.progress >= 1) {
+          cz.ownerId = occ.id;
+          cz.ownerColor = occ.color;
+          cz.capturingId = null;
+          cz.tickAccumulator = 0.25;
+          events.push({
+            id: genId('ev'),
+            type: 'capture',
+            x: cz.x,
+            y: cz.y,
+            color: occ.color,
+            message: 'Đã Chiếm Điểm!',
+          });
+        }
+      } else {
+        cz.progress -= dt / 1.2;
+        if (cz.progress <= 0) {
+          cz.ownerId = null;
+          cz.ownerColor = null;
+          cz.capturingId = occ.id;
+          cz.capturingColor = occ.color;
+          cz.progress = 0.05;
+          cz.tickAccumulator = 0;
+        }
+      }
+    }
+  } else if (world.gameMode === 'ctf' && world.flags && world.teamScores) {
+    for (const flag of world.flags) {
+      if (flag.carrierId) {
+        const carrier = world.tanks.find((t) => t.id === flag.carrierId);
+        if (carrier && carrier.alive) {
+          flag.x = carrier.x;
+          flag.y = carrier.y;
+        } else {
+          flag.carrierId = null;
+          flag.atHome = false;
+          flag.returnTimer = 9.0;
+        }
+      } else if (!flag.atHome) {
+        flag.returnTimer -= dt;
+        if (flag.returnTimer <= 0) {
+          flag.x = flag.homeX;
+          flag.y = flag.homeY;
+          flag.atHome = true;
+          events.push({
+            id: genId('ev'),
+            type: 'capture',
+            x: flag.homeX,
+            y: flag.homeY,
+            color: flag.team === 'red' ? 'crimson' : 'cobalt',
+            message: 'Cờ Về Căn Cứ',
+          });
+        }
+      }
+
+      if (!flag.carrierId) {
+        for (const tank of world.tanks) {
+          if (!tank.alive || !tank.team) continue;
+          if ((tank.x - flag.x) ** 2 + (tank.y - flag.y) ** 2 <= (TANK_RADIUS + 14) ** 2) {
+            if (tank.team === flag.team && !flag.atHome) {
+              flag.x = flag.homeX;
+              flag.y = flag.homeY;
+              flag.atHome = true;
+              events.push({
+                id: genId('ev'),
+                type: 'capture',
+                x: flag.homeX,
+                y: flag.homeY,
+                color: tank.color,
+                message: 'Trả Cờ!',
+              });
+            } else if (tank.team !== flag.team) {
+              flag.carrierId = tank.id;
+              flag.atHome = false;
+              events.push({
+                id: genId('ev'),
+                type: 'capture',
+                x: flag.x,
+                y: flag.y,
+                color: tank.color,
+                message: 'Cướp Cờ!',
+              });
+              break;
+            }
+          }
+        }
+      } else {
+        const carrier = world.tanks.find((t) => t.id === flag.carrierId);
+        const ownFlag = world.flags.find((f) => f.team === carrier?.team);
+        if (
+          carrier &&
+          carrier.alive &&
+          carrier.team &&
+          ownFlag &&
+          ownFlag.atHome &&
+          (carrier.x - ownFlag.homeX) ** 2 + (carrier.y - ownFlag.homeY) ** 2 <= 28 ** 2
+        ) {
+          carrier.score += 1;
+          world.teamScores[carrier.team] += 1;
+          flag.carrierId = null;
+          flag.x = flag.homeX;
+          flag.y = flag.homeY;
+          flag.atHome = true;
+          events.push({
+            id: genId('ev'),
+            type: 'capture',
+            x: ownFlag.homeX,
+            y: ownFlag.homeY,
+            color: carrier.color,
+            message: '+1 Cướp Cờ!',
+          });
+          if (world.teamScores[carrier.team] >= world.config.targetScore) {
+            finishMatchWithWinner(
+              world,
+              events,
+              carrier.team,
+              carrier.team === 'red' ? 'Đội Đỏ' : 'Đội Xanh',
+              carrier.team === 'red' ? 'crimson' : 'cobalt',
+              ownFlag.homeX,
+              ownFlag.homeY
+            );
+          }
+        }
+      }
+    }
+  } else if (world.gameMode === 'classic' && world.tanks.length >= 2) {
     const aliveTanks = world.tanks.filter((t) => t.alive);
     if (aliveTanks.length <= 1) {
-      // Wait 1.5s before awarding round so trailing ricochet mutual kills can happen (Mr Thank suspense!)
       if (world.phaseTimer <= 0) {
         world.phaseTimer = 1.5;
       } else {
@@ -1145,7 +1911,12 @@ export function stepWorld(
   return events;
 }
 
-function stepBulletsOnly(world: GameWorldState, dt: number, events: GameEvent[]): void {
+function stepBulletsOnly(
+  world: GameWorldState,
+  dt: number,
+  events: GameEvent[],
+  polyEdges: PolyEdge[]
+): void {
   for (let i = world.bullets.length - 1; i >= 0; i -= 1) {
     const b = world.bullets[i];
     b.ttl -= dt;
@@ -1156,9 +1927,12 @@ function stepBulletsOnly(world: GameWorldState, dt: number, events: GameEvent[])
       continue;
     }
 
-    // Homing missile steering around maze
+    const ownerTank = world.tanks.find((t) => t.id === b.ownerId);
+
     if (b.kind === 'missile' && b.ttl < b.maxTtl - 0.35) {
-      const enemies = world.tanks.filter((t) => t.alive && t.id !== b.ownerId);
+      const enemies = world.tanks.filter(
+        (t) => t.alive && t.id !== b.ownerId && (!ownerTank || !areAllies(world, ownerTank, t))
+      );
       if (enemies.length > 0) {
         let bestEnemy = enemies[0];
         let bestD = Infinity;
@@ -1176,7 +1950,7 @@ function stepBulletsOnly(world: GameWorldState, dt: number, events: GameEvent[])
 
         let aimX = bestEnemy.x;
         let aimY = bestEnemy.y;
-        if (!hasLineOfSight(b.x, b.y, bestEnemy.x, bestEnemy.y, world.maze.walls, b.radius + 1)) {
+        if (!hasLineOfSight(b.x, b.y, bestEnemy.x, bestEnemy.y, world.maze.walls, b.radius + 1, polyEdges)) {
           const step = findMazeNextCell(world.maze, bC, bR, eC, eR);
           if (step) {
             aimX = (step.c + 0.5) * world.maze.cellSize;
@@ -1194,7 +1968,6 @@ function stepBulletsOnly(world: GameWorldState, dt: number, events: GameEvent[])
       }
     }
 
-    // Swept bounce movement (up to 3 bounces per frame)
     let remainingDt = dt;
     let bulletRemoved = false;
 
@@ -1202,8 +1975,7 @@ function stepBulletsOnly(world: GameWorldState, dt: number, events: GameEvent[])
       const nx = b.x + b.vx * remainingDt;
       const ny = b.y + b.vy * remainingDt;
 
-      // Check tank hits along segment first or wall first
-      const wallHit = castRayAgainstWalls(b.x, b.y, nx, ny, world.maze.walls, b.radius);
+      const wallHit = castRayCombined(b.x, b.y, nx, ny, world.maze.walls, polyEdges, b.radius);
 
       let hitTank: TankState | null = null;
       let hitTankT = wallHit ? wallHit.t : 1.0001;
@@ -1212,6 +1984,7 @@ function stepBulletsOnly(world: GameWorldState, dt: number, events: GameEvent[])
         if (!tank.alive) continue;
         if (tank.id === b.ownerId && b.selfGrace > 0) continue;
         if (tank.id === b.ownerId && !world.config.friendlyFire) continue;
+        if (ownerTank && areAllies(world, ownerTank, tank)) continue;
         const segRes = segmentCircleDistanceSq(b.x, b.y, nx, ny, tank.x, tank.y);
         if (segRes.distSq <= (TANK_RADIUS + b.radius) ** 2 && segRes.t < hitTankT) {
           hitTankT = segRes.t;
@@ -1220,7 +1993,7 @@ function stepBulletsOnly(world: GameWorldState, dt: number, events: GameEvent[])
       }
 
       if (hitTank) {
-        damageTank(world, hitTank, events);
+        damageTank(world, hitTank, events, ownerTank);
         world.bullets.splice(i, 1);
         bulletRemoved = true;
         break;
@@ -1229,10 +2002,11 @@ function stepBulletsOnly(world: GameWorldState, dt: number, events: GameEvent[])
       if (wallHit) {
         b.x = wallHit.x + wallHit.nx * 0.4;
         b.y = wallHit.y + wallHit.ny * 0.4;
-        if (wallHit.nx !== 0) b.vx = -b.vx;
-        if (wallHit.ny !== 0) b.vy = -b.vy;
+        const dot = b.vx * wallHit.nx + b.vy * wallHit.ny;
+        b.vx -= 2 * dot * wallHit.nx;
+        b.vy -= 2 * dot * wallHit.ny;
         b.bounces += 1;
-        b.selfGrace = 0; // Once bounced off a wall, it can hit owner too (Mr Thank rule!)
+        b.selfGrace = 0;
         remainingDt *= 1 - wallHit.t;
         events.push({
           id: genId('ev'),

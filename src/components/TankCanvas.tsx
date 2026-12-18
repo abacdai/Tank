@@ -14,6 +14,7 @@ import { soundFx } from '../utils/soundFx.ts';
 import {
   drawTankVehicle,
   drawThemedBullet,
+  getSkinKillConfig,
   getSkinTrailConfig,
 } from './tankSkinRenderer.ts';
 
@@ -119,7 +120,7 @@ export function TankCanvas({
     };
 
     const rebuildStaticCaches = (world: GameWorldState) => {
-      const { width, height, cellSize, walls } = world.maze;
+      const { width, height, cellSize, walls, polygonBoundary } = world.maze;
       if (!floorCacheRef.current) {
         floorCacheRef.current = document.createElement('canvas');
       }
@@ -132,22 +133,52 @@ export function TankCanvas({
       floorCanvas.height = height;
       const fCtx = floorCanvas.getContext('2d');
       if (fCtx) {
-        fCtx.fillStyle = '#F7F4ED';
-        fCtx.fillRect(0, 0, width, height);
+        if (polygonBoundary && polygonBoundary.length >= 3) {
+          fCtx.fillStyle = '#EAE5DA';
+          fCtx.fillRect(0, 0, width, height);
+          fCtx.save();
+          fCtx.beginPath();
+          fCtx.moveTo(polygonBoundary[0].x, polygonBoundary[0].y);
+          for (let i = 1; i < polygonBoundary.length; i += 1) {
+            fCtx.lineTo(polygonBoundary[i].x, polygonBoundary[i].y);
+          }
+          fCtx.closePath();
+          fCtx.clip();
+          fCtx.fillStyle = '#F7F4ED';
+          fCtx.fillRect(0, 0, width, height);
 
-        fCtx.strokeStyle = '#E8E3D7';
-        fCtx.lineWidth = 1;
-        fCtx.beginPath();
-        const step = cellSize / 2;
-        for (let gx = step; gx < width; gx += step) {
-          fCtx.moveTo(gx, 0);
-          fCtx.lineTo(gx, height);
+          fCtx.strokeStyle = '#E8E3D7';
+          fCtx.lineWidth = 1;
+          fCtx.beginPath();
+          const step = cellSize / 2;
+          for (let gx = step; gx < width; gx += step) {
+            fCtx.moveTo(gx, 0);
+            fCtx.lineTo(gx, height);
+          }
+          for (let gy = step; gy < height; gy += step) {
+            fCtx.moveTo(0, gy);
+            fCtx.lineTo(width, gy);
+          }
+          fCtx.stroke();
+          fCtx.restore();
+        } else {
+          fCtx.fillStyle = '#F7F4ED';
+          fCtx.fillRect(0, 0, width, height);
+
+          fCtx.strokeStyle = '#E8E3D7';
+          fCtx.lineWidth = 1;
+          fCtx.beginPath();
+          const step = cellSize / 2;
+          for (let gx = step; gx < width; gx += step) {
+            fCtx.moveTo(gx, 0);
+            fCtx.lineTo(gx, height);
+          }
+          for (let gy = step; gy < height; gy += step) {
+            fCtx.moveTo(0, gy);
+            fCtx.lineTo(width, gy);
+          }
+          fCtx.stroke();
         }
-        for (let gy = step; gy < height; gy += step) {
-          fCtx.moveTo(0, gy);
-          fCtx.lineTo(width, gy);
-        }
-        fCtx.stroke();
       }
 
       const wallsCanvas = wallsCacheRef.current;
@@ -156,6 +187,33 @@ export function TankCanvas({
       const wCtx = wallsCanvas.getContext('2d');
       if (wCtx) {
         wCtx.clearRect(0, 0, wallsCanvas.width, wallsCanvas.height);
+
+        if (polygonBoundary && polygonBoundary.length >= 3) {
+          wCtx.save();
+          wCtx.lineJoin = 'round';
+          wCtx.lineCap = 'round';
+          wCtx.strokeStyle = 'rgba(28, 32, 38, 0.14)';
+          wCtx.lineWidth = 9;
+          wCtx.beginPath();
+          wCtx.moveTo(polygonBoundary[0].x + 3, polygonBoundary[0].y + 4);
+          for (let i = 1; i < polygonBoundary.length; i += 1) {
+            wCtx.lineTo(polygonBoundary[i].x + 3, polygonBoundary[i].y + 4);
+          }
+          wCtx.closePath();
+          wCtx.stroke();
+
+          wCtx.strokeStyle = '#242830';
+          wCtx.lineWidth = 7;
+          wCtx.beginPath();
+          wCtx.moveTo(polygonBoundary[0].x, polygonBoundary[0].y);
+          for (let i = 1; i < polygonBoundary.length; i += 1) {
+            wCtx.lineTo(polygonBoundary[i].x, polygonBoundary[i].y);
+          }
+          wCtx.closePath();
+          wCtx.stroke();
+          wCtx.restore();
+        }
+
         wCtx.fillStyle = 'rgba(28, 32, 38, 0.13)';
         for (let i = 0; i < walls.length; i += 1) {
           const w = walls[i];
@@ -217,22 +275,65 @@ export function TankCanvas({
       } else if (ev.type === 'explosion') {
         shakeRef.current = Math.min(14, shakeRef.current + 9);
         hitstopRef.current = 0.04;
-        for (let i = 0; i < 20; i += 1) {
-          const ang = Math.random() * Math.PI * 2;
-          const spd = 55 + Math.random() * 175;
-          const isDebris = i < 7;
+        const killSkin = ev.killerSkinId ?? ev.skinId ?? 'classic';
+        const kCfg = getSkinKillConfig(killSkin);
+
+        pushParticle({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          life: 0.44,
+          maxLife: 0.44,
+          size: 11,
+          color: kCfg.ringColor,
+          shape: 'ring',
+          rot: 0,
+          vRot: 0,
+        });
+        pushParticle({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          life: 0.34,
+          maxLife: 0.34,
+          size: 6,
+          color: kCfg.colors[0] ?? palColor,
+          shape: 'ring',
+          rot: 0,
+          vRot: 0,
+        });
+
+        for (let i = 0; i < kCfg.count; i += 1) {
+          const ang = (i / kCfg.count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+          const spd = (0.35 + Math.random() * 0.78) * kCfg.speed;
+          const isDebris = i < 6;
           pushParticle({
             x: ev.x,
             y: ev.y,
             vx: Math.cos(ang) * spd,
             vy: Math.sin(ang) * spd,
-            life: 0.42 + Math.random() * 0.4,
-            maxLife: 0.82,
-            size: isDebris ? 4 + Math.random() * 4.5 : 3 + Math.random() * 5,
-            color: isDebris ? palColor : i % 2 === 0 ? '#EF4444' : '#F59E0B',
-            shape: isDebris ? 'rect' : 'circle',
+            life: 0.45 + Math.random() * 0.42,
+            maxLife: 0.87,
+            size: isDebris ? 3.8 + Math.random() * 4 : 3.2 + Math.random() * 4.5,
+            color: isDebris
+              ? kCfg.debrisColor
+              : kCfg.colors[i % kCfg.colors.length],
+            shape: isDebris ? 'rect' : kCfg.shape,
             rot: Math.random() * Math.PI,
             vRot: (Math.random() - 0.5) * 12,
+          });
+        }
+
+        if (kCfg.label) {
+          calloutsRef.current.push({
+            x: ev.x,
+            y: ev.y - 16,
+            text: kCfg.label,
+            color: kCfg.ringColor,
+            life: 1.05,
+            maxLife: 1.05,
           });
         }
       } else if (ev.type === 'laser' && ev.segments) {
@@ -253,6 +354,35 @@ export function TankCanvas({
           life: 1.2,
           maxLife: 1.2,
         });
+      } else if (ev.type === 'capture') {
+        const cColor = ev.color ? TANK_PALETTES[ev.color].body : '#D97706';
+        for (let i = 0; i < 14; i += 1) {
+          const ang = (i / 14) * Math.PI * 2;
+          const spd = 70 + Math.random() * 75;
+          pushParticle({
+            x: ev.x,
+            y: ev.y,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            life: 0.45,
+            maxLife: 0.45,
+            size: 3.4,
+            color: i % 2 === 0 ? cColor : '#FACC15',
+            shape: 'star',
+            rot: Math.random() * Math.PI,
+            vRot: 6,
+          });
+        }
+        if (ev.message) {
+          calloutsRef.current.push({
+            x: ev.x,
+            y: ev.y - 20,
+            text: ev.message,
+            color: cColor,
+            life: 1.35,
+            maxLife: 1.35,
+          });
+        }
       } else if (ev.type === 'shield_break') {
         shakeRef.current = Math.min(10, shakeRef.current + 5);
         for (let i = 0; i < 10; i += 1) {
@@ -290,7 +420,7 @@ export function TankCanvas({
 
       if (!world) return;
 
-      const mazeKey = `${world.roundNumber}_${world.maze.width}_${world.maze.height}_${world.maze.walls.length}`;
+      const mazeKey = `${world.roundNumber}_${world.gameMode}_${world.maze.width}_${world.maze.height}_${world.maze.walls.length}_${world.maze.polygonBoundary?.length ?? 0}`;
       if (cachedMazeKeyRef.current !== mazeKey) {
         cachedMazeKeyRef.current = mazeKey;
         lastTreadPosRef.current = {};
@@ -332,7 +462,8 @@ export function TankCanvas({
 
       if (currMode === 'local' && syncCb) {
         syncTimerRef.current += dt;
-        const sig = `${world.phase}|${world.roundNumber}|${world.tanks
+        const teamSig = world.teamScores ? `${world.teamScores.red}:${world.teamScores.blue}` : '';
+        const sig = `${world.phase}|${world.roundNumber}|${world.gameMode}|${teamSig}|${world.tanks
           .map((t) => `${t.score}:${t.alive ? 1 : 0}:${t.activePowerUp ?? ''}:${t.powerUpAmmo}:${t.hasShield ? 1 : 0}`)
           .join(',')}`;
         if (sig !== lastHudSignatureRef.current || syncTimerRef.current >= 0.25) {
@@ -515,11 +646,12 @@ export function TankCanvas({
       ctx.fillStyle = '#EAE5DA';
       ctx.fillRect(0, 0, viewW, viewH);
 
-      const topPad = currMode === 'attract' ? 24 : 68;
-      const sidePad = 24;
-      const bottomPad = 24;
+      const compactView = viewW < 720 || viewH < 460;
+      const topPad = currMode === 'attract' ? 16 : compactView ? 48 : 68;
+      const sidePad = compactView ? 10 : 24;
+      const bottomPad = compactView ? 12 : 24;
       const availW = Math.max(200, viewW - sidePad * 2);
-      const availH = Math.max(200, viewH - topPad - bottomPad);
+      const availH = Math.max(180, viewH - topPad - bottomPad);
 
       const scale = Math.min(availW / world.maze.width, availH / world.maze.height);
       const arenaW = world.maze.width * scale;
@@ -533,11 +665,75 @@ export function TankCanvas({
       ctx.translate(offsetX + shakeX, offsetY + shakeY);
       ctx.scale(scale, scale);
 
-      ctx.fillStyle = 'rgba(28, 32, 38, 0.1)';
-      ctx.fillRect(6, 8, world.maze.width, world.maze.height);
+      if (!world.maze.polygonBoundary) {
+        ctx.fillStyle = 'rgba(28, 32, 38, 0.1)';
+        ctx.fillRect(6, 8, world.maze.width, world.maze.height);
+      }
 
       if (floorCacheRef.current) {
         ctx.drawImage(floorCacheRef.current, 0, 0);
+      }
+
+      // Draw Control Zone (Chiếm Điểm) on the arena floor
+      if (world.controlZone) {
+        const cz = world.controlZone;
+        const ownerHex = cz.ownerColor ? TANK_PALETTES[cz.ownerColor].body : '#64748B';
+        const capHex = cz.capturingColor ? TANK_PALETTES[cz.capturingColor].body : ownerHex;
+
+        ctx.save();
+        ctx.translate(cz.x, cz.y);
+
+        ctx.fillStyle = cz.ownerColor ? `${ownerHex}22` : 'rgba(100, 116, 139, 0.12)';
+        ctx.beginPath();
+        ctx.arc(0, 0, cz.radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = cz.contested ? '#D97706' : ownerHex;
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(0, 0, cz.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (cz.progress > 0.02) {
+          ctx.strokeStyle = capHex;
+          ctx.lineWidth = 5;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(0, 0, cz.radius - 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * cz.progress);
+          ctx.stroke();
+        }
+
+        ctx.font = '700 11px "Chakra Petch", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = cz.contested ? '#D97706' : ownerHex;
+        ctx.fillText(
+          cz.contested ? 'TRANH CHẤP!' : cz.ownerId ? 'ĐANG GIỮ ĐIỂM' : 'CHIẾM ĐIỂM',
+          0,
+          4
+        );
+        ctx.restore();
+      }
+
+      // Draw CTF Home Base Pads under walls/tanks
+      if (world.flags) {
+        for (const flag of world.flags) {
+          const teamHex = flag.team === 'red' ? '#D93829' : '#2563EB';
+          ctx.save();
+          ctx.translate(flag.homeX, flag.homeY);
+          ctx.fillStyle = `${teamHex}1F`;
+          ctx.beginPath();
+          ctx.arc(0, 0, 24, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = teamHex;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(0, 0, 24, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
 
       for (let i = 0; i < world.powerUps.length; i += 1) {
@@ -618,9 +814,9 @@ export function TankCanvas({
         ctx.translate(p.x, p.y);
         if (p.shape === 'ring') {
           ctx.strokeStyle = p.color;
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.arc(0, 0, p.size + (1 - alpha) * 8, 0, Math.PI * 2);
+          ctx.arc(0, 0, p.size + (1 - alpha) * 18, 0, Math.PI * 2);
           ctx.stroke();
         } else if (p.shape === 'rect') {
           ctx.rotate(p.rot);
@@ -668,6 +864,16 @@ export function TankCanvas({
         ctx.save();
         ctx.translate(tank.x, tank.y);
 
+        if (tank.team && (world.gameMode === 'ctf' || world.gameMode === 'tdm')) {
+          ctx.strokeStyle = tank.team === 'red' ? '#D93829' : '#2563EB';
+          ctx.globalAlpha = 0.65;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(0, 0, TANK_RADIUS + 4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+
         if (isSelf) {
           ctx.strokeStyle = pal.body;
           ctx.globalAlpha = 0.25;
@@ -701,6 +907,45 @@ export function TankCanvas({
           ctx.fillRect(tank.x - tw / 2 - 4, tank.y - 31, tw + 8, 13);
           ctx.fillStyle = '#1C2026';
           ctx.fillText(tank.name, tank.x, tank.y - 21);
+          ctx.restore();
+        }
+      }
+
+      // Draw CTF Flags (either at base, dropped on map, or carried by a tank)
+      if (world.flags) {
+        for (const flag of world.flags) {
+          const teamHex = flag.team === 'red' ? '#D93829' : '#2563EB';
+          const fx = flag.carrierId ? flag.x + 12 : flag.x;
+          const fy = flag.carrierId ? flag.y - 12 : flag.y;
+          ctx.save();
+          ctx.translate(fx, fy);
+
+          ctx.fillStyle = 'rgba(28, 32, 38, 0.2)';
+          ctx.beginPath();
+          ctx.ellipse(0, 6, 7, 3, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Flagpole
+          ctx.strokeStyle = '#1C2026';
+          ctx.lineWidth = 2.4;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(0, 6);
+          ctx.lineTo(0, -15);
+          ctx.stroke();
+
+          // Waving pennant
+          const wave = Math.sin(timeSec * 8 + (flag.team === 'red' ? 0 : 2)) * 2;
+          ctx.fillStyle = teamHex;
+          ctx.strokeStyle = '#1C2026';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(0, -15);
+          ctx.lineTo(15, -10 + wave);
+          ctx.lineTo(0, -4);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
           ctx.restore();
         }
       }

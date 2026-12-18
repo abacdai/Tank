@@ -27,7 +27,7 @@ import type {
   ServerMessage,
   TankSkinId,
 } from './shared/gameTypes.ts';
-import { TANK_PALETTES, TANK_SKINS } from './shared/gameTypes.ts';
+import { GAME_MODE_LABELS, TANK_PALETTES, TANK_SKINS } from './shared/gameTypes.ts';
 import { createWorld } from './shared/tankEngine.ts';
 import { HotspotLobby } from './components/HotspotLobby.tsx';
 import { PlayerAvatar } from './components/PlayerAvatar.tsx';
@@ -353,7 +353,10 @@ export default function App() {
             eventQueueRef.current.push(...msg.events);
           }
 
-          const hudSig = `${nextWorld.roundNumber}|${nextWorld.phase}|${nextWorld.tanks
+          const teamSig = nextWorld.teamScores
+            ? `${nextWorld.teamScores.red}:${nextWorld.teamScores.blue}`
+            : '';
+          const hudSig = `${nextWorld.roundNumber}|${nextWorld.phase}|${nextWorld.gameMode}|${teamSig}|${nextWorld.tanks
             .map(
               (t) =>
                 `${t.id}:${t.score}:${t.alive ? 1 : 0}:${t.activePowerUp ?? ''}:${t.hasShield ? 1 : 0}`
@@ -394,7 +397,18 @@ export default function App() {
   // Start Solo vs Bots
   const startSoloMatch = useCallback(
     (botCount = soloBotCount) => {
-      const botPool: TankSkinId[] = ['batmobile', 'f1', 'santa', 'pika_kart', 'ufo', 'ferrari'];
+      const botPool: TankSkinId[] = [
+        'batmobile',
+        'f1',
+        'santa',
+        'pika_kart',
+        'ufo',
+        'ferrari',
+        'gundam_rx',
+        'nyan_car',
+        'thor_thunder',
+        'drift_jdm',
+      ];
       const seeds = [
         { id: 'p1', name: playerName.trim() || 'Bạn', avatarId, skinId, isBot: false },
         ...Array.from({ length: botCount }, (_, idx) => ({
@@ -677,7 +691,7 @@ export default function App() {
   const activeSkinMeta = TANK_SKINS.find((s) => s.id === skinId) ?? TANK_SKINS[0];
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#EAE5DA] text-[#1C2026]">
+    <div className="relative h-[100dvh] w-[100dvw] overflow-hidden bg-[#EAE5DA] text-[#1C2026]">
       {screen === 'TITLE_MENU' && (
         <div className="relative h-full w-full">
           <div className="absolute inset-0">
@@ -689,11 +703,11 @@ export default function App() {
             />
           </div>
 
-          <div className="pointer-events-none relative z-10 flex h-full w-full items-center bg-gradient-to-r from-[#F4F1EA]/95 via-[#F4F1EA]/85 to-transparent p-6 sm:p-12 lg:p-16">
-            <div className="pointer-events-auto flex max-w-md flex-col">
-              <div className="flex items-center gap-3.5">
-                <MrThankLogo className="shrink-0" />
-                <h1 className="font-display text-4xl font-bold tracking-tight text-[#1C2026] sm:text-5xl">
+          <div className="pointer-events-none relative z-10 flex h-full w-full items-center overflow-y-auto bg-gradient-to-r from-[#F4F1EA]/95 via-[#F4F1EA]/88 to-transparent p-4 sm:p-10 lg:p-16">
+            <div className="pointer-events-auto my-auto flex w-full max-w-md flex-col">
+              <div className="flex items-center gap-3">
+                <MrThankLogo className="h-11 w-11 shrink-0 sm:h-13 sm:w-13" />
+                <h1 className="font-display text-3xl font-bold tracking-tight text-[#1C2026] sm:text-5xl">
                   MR THANK
                 </h1>
               </div>
@@ -701,23 +715,23 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowWelcome(true)}
-                className="mt-5 flex w-fit items-center gap-2.5 rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4] px-3 py-2 text-left hover:bg-white transition-colors"
+                className="mt-3.5 flex w-fit items-center gap-2 rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4] px-2.5 py-1.5 text-left transition-colors hover:bg-white sm:mt-5 sm:gap-2.5 sm:px-3 sm:py-2"
               >
-                <PlayerAvatar avatarId={avatarId} size={32} className="shrink-0" />
+                <PlayerAvatar avatarId={avatarId} size={28} className="shrink-0" />
                 <span className="max-w-[160px] truncate text-sm font-bold text-[#1C2026]">
                   {playerName}
                 </span>
                 <Pencil className="h-3.5 w-3.5 text-[#6B7280]" />
               </button>
 
-              <div className="mt-5 flex flex-col gap-3">
+              <div className="mt-3.5 flex flex-col gap-2 sm:mt-5 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => setScreen('HOTSPOT_LOBBY')}
-                  className="flex items-center gap-3 rounded-xl bg-[#D93829] px-5 py-3.5 text-left text-white shadow-sm hover:bg-[#B91C1C] transition-colors"
+                  className="flex items-center gap-3 rounded-xl bg-[#D93829] px-4 py-2.5 text-left text-white shadow-sm transition-colors hover:bg-[#B91C1C] sm:px-5 sm:py-3.5"
                 >
                   <Wifi className="h-5 w-5 shrink-0" />
-                  <span className="font-display text-base font-bold">
+                  <span className="font-display text-sm font-bold sm:text-base">
                     Chơi Local (Hotspot / Wi-Fi)
                   </span>
                 </button>
@@ -726,7 +740,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => startSoloMatch(soloBotCount)}
-                    className="flex flex-1 items-center gap-3 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-4 py-3.5 text-left text-[#1C2026] hover:bg-white transition-colors"
+                    className="flex flex-1 items-center gap-2.5 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-3.5 py-2.5 text-left text-[#1C2026] transition-colors hover:bg-white sm:gap-3 sm:px-4 sm:py-3.5"
                   >
                     <Bot className="h-5 w-5 shrink-0 text-[#2563EB]" />
                     <span className="font-display text-sm font-bold">
@@ -740,7 +754,7 @@ export default function App() {
                         key={cnt}
                         type="button"
                         onClick={() => setSoloBotCount(cnt)}
-                        className={`rounded-lg px-2.5 py-2 font-mono-tabular text-xs font-bold transition-colors ${
+                        className={`rounded-lg px-2 py-1.5 font-mono-tabular text-xs font-bold transition-colors sm:px-2.5 sm:py-2 ${
                           soloBotCount === cnt
                             ? 'bg-[#1C2026] text-white'
                             : 'text-[#4B5563] hover:text-[#1C2026]'
@@ -755,7 +769,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={startDuel2PMatch}
-                  className="flex items-center gap-3 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-4 py-3.5 text-left text-[#1C2026] hover:bg-white transition-colors"
+                  className="flex items-center gap-2.5 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-3.5 py-2.5 text-left text-[#1C2026] transition-colors hover:bg-white sm:gap-3 sm:px-4 sm:py-3.5"
                 >
                   <Users className="h-5 w-5 shrink-0 text-[#059669]" />
                   <span className="font-display text-sm font-bold">
@@ -766,21 +780,21 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowSkinShop(true)}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-4 py-3 text-left text-[#1C2026] hover:bg-white transition-colors"
+                  className="flex items-center justify-between gap-2.5 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-3.5 py-2.5 text-left text-[#1C2026] transition-colors hover:bg-white sm:gap-3 sm:px-4 sm:py-3"
                 >
-                  <span className="flex items-center gap-3">
+                  <span className="flex items-center gap-2.5 sm:gap-3">
                     <Palette className="h-5 w-5 shrink-0 text-[#D97706]" />
                     <span className="font-display text-sm font-bold">
                       Cửa Hàng Skin
                     </span>
                   </span>
-                  <span className="rounded-md bg-[#EAE5DA] px-2 py-0.5 text-xs font-semibold text-[#4B5563]">
+                  <span className="max-w-[130px] truncate rounded-md bg-[#EAE5DA] px-2 py-0.5 text-xs font-semibold text-[#4B5563]">
                     {activeSkinMeta.name}
                   </span>
                 </button>
               </div>
 
-              <p className="mt-5 text-xs font-medium text-[#6B7280]">
+              <p className="mt-3 text-[11px] font-medium text-[#6B7280] sm:mt-5 sm:text-xs">
                 Joystick / WASD · Space · M · Esc
               </p>
             </div>
@@ -789,7 +803,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMuted(soundFx.toggleMute())}
-            className="absolute right-5 top-5 z-20 flex h-10 w-10 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] text-[#1C2026] hover:bg-white transition-colors"
+            className="absolute right-3 top-3 z-20 flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] text-[#1C2026] transition-colors hover:bg-white sm:right-5 sm:top-5 sm:h-10 sm:w-10"
             aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
             title="Bật/Tắt âm thanh (M)"
           >
@@ -818,8 +832,11 @@ export default function App() {
             sendWs({ type: 'room:join', roomCode: code, playerName, avatarId, skinId })
           }
           onLeaveRoom={() => sendWs({ type: 'room:leave' })}
-          onAddBot={() => sendWs({ type: 'room:add_bot' })}
+          onAddBot={(team) => sendWs({ type: 'room:add_bot', team })}
           onRemoveBot={(botId) => sendWs({ type: 'room:remove_bot', botId })}
+          onSetTeam={(team, targetPlayerId) =>
+            sendWs({ type: 'room:set_team', team, targetPlayerId })
+          }
           onUpdateConfig={(config) => sendWs({ type: 'room:update_config', config })}
           onStartMatch={() => sendWs({ type: 'room:start' })}
           onRefreshNetwork={() => {
@@ -849,48 +866,122 @@ export default function App() {
             />
           </div>
 
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-4 px-4 pt-3 sm:px-6">
-            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-              {hudWorld?.tanks.map((tank) => {
-                const pal = TANK_PALETTES[tank.color];
-                return (
-                  <div
-                    key={tank.id}
-                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 shadow-sm transition-opacity ${
-                      tank.alive
-                        ? 'border-[#1C2026]/15 bg-[#FAF8F4]'
-                        : 'border-[#1C2026]/10 bg-[#FAF8F4]/70 opacity-60'
-                    }`}
-                  >
-                    <TankIcon color={tank.color} size={22} />
-                    <div className="leading-tight">
-                      <p className="max-w-[90px] truncate text-xs font-semibold text-[#1C2026]">
-                        {tank.name}
-                      </p>
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
-                        {tank.activePowerUp && (
-                          <span className="font-semibold" style={{ color: pal.body }}>
-                            {WEAPON_VI_NAME[tank.activePowerUp]}
-                          </span>
-                        )}
-                        {tank.hasShield && !tank.activePowerUp && (
-                          <span className="font-semibold text-[#059669]">Khiên</span>
-                        )}
-                        {!tank.alive && <span>Đã nổ</span>}
-                      </div>
-                    </div>
-                    <span className="font-mono-tabular pl-1 text-base font-bold text-[#1C2026]">
-                      {tank.score}
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-2.5 pt-1.5 sm:gap-4 sm:px-6 sm:pt-3">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5">
+              {hudWorld?.teamScores ? (
+                <>
+                  <div className="flex items-center gap-2 rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2.5 py-1 shadow-sm sm:px-3 sm:py-1.5">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-[#D93829] sm:text-sm">
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#D93829]" />
+                      Đỏ
+                      <span className="font-mono-tabular text-sm sm:text-base">
+                        {hudWorld.teamScores.red}
+                      </span>
+                    </span>
+                    <span className="text-xs font-bold text-[#9CA3AF]">—</span>
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-[#2563EB] sm:text-sm">
+                      <span className="font-mono-tabular text-sm sm:text-base">
+                        {hudWorld.teamScores.blue}
+                      </span>
+                      Xanh
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#2563EB]" />
                     </span>
                   </div>
-                );
-              })}
+                  {(() => {
+                    const selfTank = hudWorld.tanks.find((t) => t.id === (focusTankId ?? 'p1'));
+                    if (!selfTank) return null;
+                    return (
+                      <div className="flex items-center gap-1.5 rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2 py-1 text-[11px] font-semibold text-[#1C2026] shadow-sm sm:px-2.5 sm:py-1.5 sm:text-xs">
+                        {!selfTank.alive ? (
+                          <span className="text-[#D93829]">Đang hồi sinh...</span>
+                        ) : selfTank.activePowerUp ? (
+                          <span className="text-[#D97706]">
+                            {WEAPON_VI_NAME[selfTank.activePowerUp]}
+                          </span>
+                        ) : selfTank.hasShield ? (
+                          <span className="text-[#059669]">Khiên</span>
+                        ) : (
+                          <span>Điểm: {selfTank.score}</span>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </>
+              ) : hudWorld && hudWorld.tanks.length > 4 ? (
+                [...hudWorld.tanks]
+                  .sort((a, b) => b.score - a.score)
+                  .map((tank) => {
+                    const pal = TANK_PALETTES[tank.color];
+                    const isSelf = focusTankId && tank.id === focusTankId;
+                    return (
+                      <div
+                        key={tank.id}
+                        className={`flex items-center gap-1 rounded-md border px-1.5 py-0.5 shadow-sm transition-opacity sm:px-2 sm:py-1 ${
+                          tank.alive
+                            ? isSelf
+                              ? 'border-[#1C2026] bg-white'
+                              : 'border-[#1C2026]/15 bg-[#FAF8F4]'
+                            : 'border-[#1C2026]/10 bg-[#FAF8F4]/70 opacity-60'
+                        }`}
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: pal.body }}
+                        />
+                        <span className="max-w-[54px] truncate text-[10px] font-semibold text-[#1C2026] sm:max-w-[74px] sm:text-xs">
+                          {tank.name}
+                        </span>
+                        <span className="font-mono-tabular text-[11px] font-bold text-[#1C2026] sm:text-xs">
+                          {tank.score}
+                        </span>
+                      </div>
+                    );
+                  })
+              ) : (
+                hudWorld?.tanks.map((tank) => {
+                  const pal = TANK_PALETTES[tank.color];
+                  return (
+                    <div
+                      key={tank.id}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 shadow-sm transition-opacity sm:gap-2 sm:px-2.5 sm:py-1.5 ${
+                        tank.alive
+                          ? 'border-[#1C2026]/15 bg-[#FAF8F4]'
+                          : 'border-[#1C2026]/10 bg-[#FAF8F4]/70 opacity-60'
+                      }`}
+                    >
+                      <TankIcon color={tank.color} size={20} />
+                      <div className="leading-tight">
+                        <p className="max-w-[72px] truncate text-[11px] font-semibold text-[#1C2026] sm:max-w-[90px] sm:text-xs">
+                          {tank.name}
+                        </p>
+                        <div className="flex items-center gap-1 text-[10px] text-[#6B7280] sm:text-[11px]">
+                          {tank.activePowerUp && (
+                            <span className="font-semibold" style={{ color: pal.body }}>
+                              {WEAPON_VI_NAME[tank.activePowerUp]}
+                            </span>
+                          )}
+                          {tank.hasShield && !tank.activePowerUp && (
+                            <span className="font-semibold text-[#059669]">Khiên</span>
+                          )}
+                          {!tank.alive && <span>Đã nổ</span>}
+                        </div>
+                      </div>
+                      <span className="font-mono-tabular pl-0.5 text-sm font-bold text-[#1C2026] sm:pl-1 sm:text-base">
+                        {tank.score}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
             </div>
 
-            <div className="pointer-events-auto flex items-center gap-2">
+            <div className="pointer-events-auto flex shrink-0 items-center gap-2">
               {hudWorld && (
                 <span className="hidden rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2.5 py-1.5 font-mono-tabular text-xs font-semibold text-[#4B5563] sm:inline-block">
-                  Hiệp {hudWorld.roundNumber} · Đích {hudWorld.config.targetScore}
+                  {hudWorld.gameMode === 'classic'
+                    ? `Hiệp ${hudWorld.roundNumber}`
+                    : GAME_MODE_LABELS[hudWorld.gameMode]}{' '}
+                  · Đích {hudWorld.config.targetScore}
                 </span>
               )}
               {playMode === 'lan' && currentRoom && (
@@ -1007,19 +1098,36 @@ export default function App() {
                   </h2>
                 </div>
 
-                <div className="mt-5 flex flex-col gap-2">
+                {hudWorld.teamScores && (
+                  <div className="mt-4 grid grid-cols-2 gap-2">
+                    <div className="flex items-center justify-between rounded-lg border border-[#D93829]/30 bg-[#FEF2F2] px-3 py-2">
+                      <span className="text-xs font-bold text-[#D93829]">Đội Đỏ</span>
+                      <span className="font-mono-tabular text-lg font-bold text-[#D93829]">
+                        {hudWorld.teamScores.red}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between rounded-lg border border-[#2563EB]/30 bg-[#EFF6FF] px-3 py-2">
+                      <span className="text-xs font-bold text-[#2563EB]">Đội Xanh</span>
+                      <span className="font-mono-tabular text-lg font-bold text-[#2563EB]">
+                        {hudWorld.teamScores.blue}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-4 flex max-h-52 flex-col gap-2 overflow-y-auto pr-1">
                   {[...hudWorld.tanks]
                     .sort((a, b) => b.score - a.score)
                     .map((t, idx) => (
                       <div
                         key={t.id}
-                        className="flex items-center justify-between rounded-lg border border-[#1C2026]/12 bg-white px-4 py-2.5"
+                        className="flex items-center justify-between rounded-lg border border-[#1C2026]/12 bg-white px-4 py-2"
                       >
                         <div className="flex items-center gap-3">
                           <span className="font-mono-tabular w-4 text-xs font-bold text-[#6B7280]">
                             #{idx + 1}
                           </span>
-                          <TankIcon color={t.color} size={26} />
+                          <TankIcon color={t.color} size={24} />
                           <span className="text-sm font-semibold text-[#1C2026]">{t.name}</span>
                         </div>
                         <span className="font-mono-tabular text-base font-bold text-[#1C2026]">

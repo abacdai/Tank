@@ -10,6 +10,7 @@ import type {
   ClientInputState,
   ClientMessage,
   GameEvent,
+  GameModeId,
   GameWorldState,
   LocalDiscoveryPeer,
   MatchConfig,
@@ -19,6 +20,7 @@ import type {
   RoomSummary,
   ServerMessage,
   TankSkinId,
+  TeamId,
 } from './src/shared/gameTypes.ts';
 import { TANK_COLOR_ORDER, TANK_SKINS } from './src/shared/gameTypes.ts';
 import { createWorld, stepWorld } from './src/shared/tankEngine.ts';
@@ -104,6 +106,22 @@ function sanitizeSkin(val: unknown): TankSkinId {
   return VALID_SKIN_SET.has(val as TankSkinId) ? (val as TankSkinId) : 'classic';
 }
 
+const VALID_GAME_MODES: GameModeId[] = ['classic', 'control', 'ctf', 'tdm'];
+
+function sanitizeGameMode(val: unknown): GameModeId {
+  return VALID_GAME_MODES.includes(val as GameModeId) ? (val as GameModeId) : 'classic';
+}
+
+function pickBalancedTeam(players: Array<{ team?: TeamId }>): TeamId {
+  let red = 0;
+  let blue = 0;
+  for (const p of players) {
+    if (p.team === 'blue') blue += 1;
+    else red += 1;
+  }
+  return red <= blue ? 'red' : 'blue';
+}
+
 function toRoomSummary(room: ServerRoom): RoomSummary {
   const host = room.players.find((p) => p.isHost) ?? room.players[0];
   return {
@@ -111,14 +129,16 @@ function toRoomSummary(room: ServerRoom): RoomSummary {
     code: room.code,
     name: room.name,
     hostName: host ? host.name : 'Host',
+    gameMode: room.config.gameMode ?? 'classic',
     playerCount: room.players.length,
-    maxPlayers: 4,
+    maxPlayers: 0,
     phase: room.world.phase,
     targetScore: room.config.targetScore,
     players: room.players.map((p) => ({
       id: p.id,
       name: p.name,
       color: p.color,
+      team: p.team,
       avatarId: p.avatarId,
       skinId: p.skinId,
       isHost: p.isHost,
@@ -187,6 +207,7 @@ function createInitialWaitingWorld(players: RoomPlayerInfo[], config: MatchConfi
     id: p.id,
     name: p.name,
     color: p.color,
+    team: p.team,
     avatarId: p.avatarId,
     skinId: p.skinId,
     isBot: p.isBot,
@@ -262,13 +283,15 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     removeClientFromRoom(client);
     const cleanPlayer = (msg.playerName || 'Chiến binh').trim().slice(0, 18) || 'Chiến binh';
     const cleanRoom = (msg.roomName || `Phòng của ${cleanPlayer}`).trim().slice(0, 26) || `Phòng ${cleanPlayer}`;
+    const gameMode = sanitizeGameMode(msg.config?.gameMode);
     const config: MatchConfig = {
-      targetScore: [3, 5, 10].includes(msg.config?.targetScore) ? msg.config.targetScore : 5,
+      targetScore: [3, 5, 10, 15].includes(msg.config?.targetScore) ? msg.config.targetScore : 5,
       powerUpsEnabled: msg.config?.powerUpsEnabled ?? true,
       friendlyFire: msg.config?.friendlyFire ?? true,
       mazeScale: ['compact', 'standard', 'large'].includes(msg.config?.mazeScale)
         ? msg.config.mazeScale
         : 'standard',
+      gameMode,
     };
 
     const roomId = `room_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -278,6 +301,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       clientId: client.id,
       name: cleanPlayer,
       color: TANK_COLOR_ORDER[0],
+      team: 'red',
       avatarId: sanitizeAvatar(msg.avatarId),
       skinId: sanitizeSkin(msg.skinId),
       isHost: true,
@@ -320,10 +344,6 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       sendJson(client.ws, { type: 'room:error', message: `Không tìm thấy phòng có mã ${code}.` });
       return;
     }
-    if (targetRoom.players.length >= 4) {
-      sendJson(client.ws, { type: 'room:error', message: 'Phòng đã đủ 4 người chơi.' });
-      return;
-    }
     if (targetRoom.world.phase !== 'WAITING') {
       sendJson(client.ws, { type: 'room:error', message: 'Trận đấu trong phòng này đã bắt đầu.' });
       return;
@@ -332,7 +352,9 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     removeClientFromRoom(client);
 
     const usedColors = new Set(targetRoom.players.map((p) => p.color));
-    const nextColor = TANK_COLOR_ORDER.find((c) => !usedColors.has(c)) ?? TANK_COLOR_ORDER[targetRoom.players.length % 4];
+    const nextColor =
+      TANK_COLOR_ORDER.find((c) => !usedColors.has(c)) ??
+      TANK_COLOR_ORDER[targetRoom.players.length % TANK_COLOR_ORDER.length];
     const cleanName = (msg.playerName || `Người chơi ${targetRoom.players.length + 1}`).trim().slice(0, 18);
 
     targetRoom.players.push({
@@ -340,6 +362,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       clientId: client.id,
       name: cleanName,
       color: nextColor,
+      team: pickBalancedTeam(targetRoom.players),
       avatarId: sanitizeAvatar(msg.avatarId),
       skinId: sanitizeSkin(msg.skinId),
       isHost: false,
@@ -370,17 +393,23 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
   if (!room) return;
 
   if (msg.type === 'room:add_bot') {
-    if (room.hostClientId !== client.id || room.world.phase !== 'WAITING' || room.players.length >= 4) {
+    if (room.hostClientId !== client.id || room.world.phase !== 'WAITING') {
       return;
     }
     const usedColors = new Set(room.players.map((p) => p.color));
-    const nextColor = TANK_COLOR_ORDER.find((c) => !usedColors.has(c)) ?? TANK_COLOR_ORDER[room.players.length % 4];
+    const nextColor =
+      TANK_COLOR_ORDER.find((c) => !usedColors.has(c)) ??
+      TANK_COLOR_ORDER[room.players.length % TANK_COLOR_ORDER.length];
     const botIdx = room.players.filter((p) => p.isBot).length + 1;
+    const team: TeamId =
+      msg.team === 'red' || msg.team === 'blue' ? msg.team : pickBalancedTeam(room.players);
     room.players.push({
       id: `bot_${Date.now()}_${botIdx}`,
       clientId: null,
       name: `Bot ${botIdx}`,
       color: nextColor,
+      team,
+      skinId: TANK_SKINS[Math.floor(Math.random() * TANK_SKINS.length)].id,
       isHost: false,
       isBot: true,
       connected: true,
@@ -403,15 +432,29 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     return;
   }
 
+  if (msg.type === 'room:set_team') {
+    if (room.world.phase !== 'WAITING') return;
+    const nextTeam: TeamId = msg.team === 'blue' ? 'blue' : 'red';
+    const targetId = msg.targetPlayerId && room.hostClientId === client.id ? msg.targetPlayerId : client.id;
+    const target = room.players.find((p) => p.id === targetId);
+    if (!target) return;
+    if (target.id !== client.id && !(room.hostClientId === client.id && target.isBot)) return;
+    target.team = nextTeam;
+    room.world = createInitialWaitingWorld(room.players, room.config);
+    broadcastRoomUpdate(room);
+    return;
+  }
+
   if (msg.type === 'room:update_config') {
     if (room.hostClientId !== client.id || room.world.phase !== 'WAITING') return;
     room.config = {
-      targetScore: [3, 5, 10].includes(msg.config?.targetScore) ? msg.config.targetScore : room.config.targetScore,
+      targetScore: [3, 5, 10, 15].includes(msg.config?.targetScore) ? msg.config.targetScore : room.config.targetScore,
       powerUpsEnabled: msg.config?.powerUpsEnabled ?? room.config.powerUpsEnabled,
       friendlyFire: msg.config?.friendlyFire ?? room.config.friendlyFire,
       mazeScale: ['compact', 'standard', 'large'].includes(msg.config?.mazeScale)
         ? msg.config.mazeScale
         : room.config.mazeScale,
+      gameMode: msg.config?.gameMode ? sanitizeGameMode(msg.config.gameMode) : room.config.gameMode,
     };
     room.world = createInitialWaitingWorld(room.players, room.config);
     broadcastRoomUpdate(room);
@@ -422,14 +465,28 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
   if (msg.type === 'room:start' || msg.type === 'room:rematch') {
     if (room.hostClientId !== client.id) return;
     if (room.players.length < 2) {
-      sendJson(client.ws, { type: 'room:error', message: 'Cần ít nhất 2 xe tăng để bắt đầu trận đấu (có thể thêm Bot).' });
+      sendJson(client.ws, { type: 'room:error', message: 'Cần ít nhất 2 xe tăng để bắt đầu trận đấu.' });
       return;
+    }
+
+    const mode = room.config.gameMode ?? 'classic';
+    if (mode === 'ctf' || mode === 'tdm') {
+      const redCount = room.players.filter((p) => p.team !== 'blue').length;
+      const blueCount = room.players.filter((p) => p.team === 'blue').length;
+      if (redCount === 0 || blueCount === 0) {
+        sendJson(client.ws, {
+          type: 'room:error',
+          message: 'Mỗi đội (Đỏ & Xanh) cần ít nhất 1 xe tăng để bắt đầu.',
+        });
+        return;
+      }
     }
 
     const seeds: PlayerSeed[] = room.players.map((p) => ({
       id: p.id,
       name: p.name,
       color: p.color,
+      team: p.team,
       avatarId: p.avatarId,
       skinId: p.skinId,
       isBot: p.isBot,

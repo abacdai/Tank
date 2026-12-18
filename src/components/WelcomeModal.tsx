@@ -29,7 +29,7 @@ export function WelcomeModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/65 p-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4] p-6 shadow-xl"
+        className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4] p-4 shadow-xl sm:p-6"
       >
         <div className="flex items-center gap-3.5">
           <PlayerAvatar avatarId={avatarId} size={52} className="shrink-0" />
