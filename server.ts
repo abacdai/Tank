@@ -1013,10 +1013,35 @@ async function startServer(): Promise<void> {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server },
+        hmr: process.env.ENABLE_HMR === 'true' ? { server } : false,
+        ws: process.env.ENABLE_HMR === 'true' ? { server } : false,
       },
       appType: 'spa',
     });
+    if (process.env.ENABLE_HMR !== 'true') {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const result = await vite.transformRequest('/@vite/client');
+          if (!result) return next();
+          const code = result.code
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR WebSocket disabled */'
+            )
+            .replace(
+              'wsTransport.send(data);',
+              '/* HMR send disabled */'
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("send was called before connect");',
+              'else return;'
+            );
+          res.type('application/javascript').set('Cache-Control', 'no-cache').send(code);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
     app.use(vite.middlewares);
   }
 
