@@ -16,7 +16,7 @@ export const normalize = (s: string) =>
     .slice(0, 6);
 export const codeOK = (s: unknown): s is string =>
   typeof s === 'string' && s.length === 6 && normalize(s) === s;
-export const capacity = 4;
+export const capacity = 10;
 export type Profile = { name: string; avatarId: AvatarId; skinId: TankSkinId };
 export type Member = Profile & { id: string; status: 'pending' | 'accepted' | 'ready' };
 export type Signal =

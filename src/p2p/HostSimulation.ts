@@ -19,7 +19,7 @@ export class HostSimulation {
     players: PlayerSeed[],
     config: MatchConfig,
     private publish: (m: Packet) => void,
-    private hz = 20,
+    private hz = players.length >= 8 ? 12 : players.length >= 5 ? 15 : 20,
   ) {
     this.world = createWorld(players, config);
     for (const p of players)

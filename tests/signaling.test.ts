@@ -52,7 +52,7 @@ try {
   });
   await closed;
   const clients = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 9; i++) {
     const c = await connect(code);
     const { id } = await c.next('room');
     clients.push(c);

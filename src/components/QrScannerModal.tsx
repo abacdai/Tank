@@ -85,7 +85,7 @@ export function QrScannerModal({ title, hint, onScan, onClose }: QrScannerModalP
           try {
             const results = await nativeDetector.detect(v);
             const raw = results[0]?.rawValue?.trim();
-            if (raw && (raw.startsWith('MT1') || raw.startsWith('MT2'))) {
+            if (raw && (raw.startsWith('M1') || raw.startsWith('M2') || raw.startsWith('MT1') || raw.startsWith('MT2'))) {
               stopped = true;
               onScanRef.current(raw);
               return;
@@ -109,7 +109,7 @@ export function QrScannerModal({ title, hint, onScan, onClose }: QrScannerModalP
         const img = ctx.getImageData(0, 0, w, h);
         const decoded = jsQR(img.data, w, h, { inversionAttempts: 'attemptBoth' });
         const raw = decoded?.data?.trim();
-        if (raw && (raw.startsWith('MT1') || raw.startsWith('MT2'))) {
+        if (raw && (raw.startsWith('M1') || raw.startsWith('M2') || raw.startsWith('MT1') || raw.startsWith('MT2'))) {
           stopped = true;
           onScanRef.current(raw);
         }

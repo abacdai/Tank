@@ -1,4 +1,5 @@
 import { P2PClient, idle } from './p2p/P2PClient.ts';
+import { sharedBleRelay, type BleRoomAdvertisement } from './p2p/bleRelay.ts';
 import { P2PBadge, P2PLobby } from './components/P2PLobby.tsx';
 import { Radio } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -30,7 +31,7 @@ import type {
   ServerMessage,
   TankSkinId,
 } from './shared/gameTypes.ts';
-import { GAME_MODE_LABELS, TANK_PALETTES, TANK_SKINS } from './shared/gameTypes.ts';
+import { AVATAR_LIST, GAME_MODE_LABELS, TANK_PALETTES, TANK_SKINS } from './shared/gameTypes.ts';
 import { createWorld } from './shared/tankEngine.ts';
 import { HotspotLobby } from './components/HotspotLobby.tsx';
 import { PlayerAvatar } from './components/PlayerAvatar.tsx';
@@ -276,14 +277,55 @@ export default function App() {
   useEffect(() => {
     initAttractWorld();
     // Check ?room=XXXX in URL (when scanned from a hotspot QR code)
+    // or ?esp=1 / 192.168.4.1 (opened from the ESP32 offline portal)
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
+      const isEspPortal =
+        params.get('esp') === '1' || window.location.hostname === '192.168.4.1';
+      if (isEspPortal) {
+        const nextName = params.get('name')?.trim().slice(0, 24);
+        const rawAvatar = params.get('avatar');
+        const rawSkin = params.get('skin');
+        const nextAvatar = AVATAR_LIST.some((a) => a.id === rawAvatar)
+          ? (rawAvatar as AvatarId)
+          : avatarIdRef.current;
+        const nextSkin = TANK_SKINS.some((s) => s.id === rawSkin)
+          ? (rawSkin as TankSkinId)
+          : skinIdRef.current;
+        const finalName = nextName || playerNameRef.current;
+        if (nextName) setPlayerName(nextName);
+        if (rawAvatar && AVATAR_LIST.some((a) => a.id === rawAvatar)) setAvatarId(nextAvatar);
+        if (rawSkin && TANK_SKINS.some((s) => s.id === rawSkin)) setSkinId(nextSkin);
+        setShowWelcome(false);
+        setOnboarded(true);
+        try {
+          localStorage.setItem('mr_thank_player_name', finalName);
+          localStorage.setItem('mr_thank_avatar_id', nextAvatar);
+          localStorage.setItem('mr_thank_skin_id', nextSkin);
+          localStorage.setItem('mr_thank_onboarded', '1');
+        } catch {
+          // Ignore storage failure
+        }
+        setScreen('P2P');
+        if (!session.current) {
+          const client = createP2PClient({
+            targetScore: 5,
+            mazeScale: 'standard',
+            gameMode: 'classic',
+            powerUpsEnabled: true,
+            friendlyFire: true,
+          });
+          client.connect({ name: finalName, avatarId: nextAvatar, skinId: nextSkin }, 'ESP32A');
+        }
+        return;
+      }
       const roomCode = params.get('room');
       if (roomCode) {
         pendingAutoJoinRef.current = roomCode;
         setScreen('HOTSPOT_LOBBY');
       }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initAttractWorld]);
 
   const sendWs = useCallback((msg: ClientMessage) => {
@@ -663,7 +705,23 @@ export default function App() {
   const connectP2P = (config: MatchConfig, code?: string) => {
     if (session.current) return;
     const client = createP2PClient(config);
-    client.connect({ name: playerName, avatarId, skinId }, code);
+    const profile = { name: playerName, avatarId, skinId };
+    if (!code && sharedBleRelay.connected) {
+      client.startBleHost(profile, sharedBleRelay);
+      return;
+    }
+    client.connect(profile, code);
+  };
+  const connectBleGuest = (room: BleRoomAdvertisement) => {
+    if (session.current) return;
+    const client = createP2PClient({
+      targetScore: room.targetScore,
+      mazeScale: room.mazeScale,
+      gameMode: 'classic',
+      powerUpsEnabled: true,
+      friendlyFire: true,
+    });
+    client.joinBleRoom({ name: playerName, avatarId, skinId }, room, sharedBleRelay);
   };
   const connectOfflineGuest = (offerToken: string) => {
     if (session.current) return;
@@ -1116,7 +1174,9 @@ export default function App() {
           error={p2pError}
           back={returnToTitle}
           connect={connectP2P}
+          connectBleGuest={connectBleGuest}
           connectOfflineGuest={connectOfflineGuest}
+          playerProfile={{ name: playerName, avatarId, skinId }}
         />
       )}
       {screen === 'HOTSPOT_LOBBY' && (

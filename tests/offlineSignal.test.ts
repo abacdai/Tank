@@ -50,8 +50,8 @@ const offerToken = await encodeOfflineSignal({
   },
   sdp: sampleSdp,
 });
-assert(offerToken.startsWith('MT1Z:') || offerToken.startsWith('MT1P:'));
-assert(offerToken.length < 1200, `Offer token too large for single QR: ${offerToken.length}`);
+assert(offerToken.startsWith('M1'));
+assert(offerToken.length < 320, `Offer token too large: ${offerToken.length}`);
 const decodedOffer = await decodeOfflineOffer(offerToken);
 assert.equal(decodedOffer.hostId, 'h_abc12345');
 assert.equal(decodedOffer.guestId, 'g_xyz98765');
@@ -66,7 +66,8 @@ const answerToken = await encodeOfflineSignal({
   guestProfile: { name: 'GuestTank', avatarId: 'racer', skinId: 'batmobile' },
   sdp: sampleSdp.replace('a=setup:actpass', 'a=setup:active'),
 });
-assert(answerToken.startsWith('MT2Z:') || answerToken.startsWith('MT2P:'));
+assert(answerToken.startsWith('M2'));
+assert(answerToken.length < 280, `Answer token too large: ${answerToken.length}`);
 const decodedAnswer = await decodeOfflineAnswer(answerToken);
 assert.equal(decodedAnswer.guestId, 'g_xyz98765');
 assert.equal(decodedAnswer.guestProfile.name, 'GuestTank');
