@@ -1,0 +1,309 @@
+import { HostSimulation } from './HostSimulation.ts';
+import { Peer } from './Peer.ts';
+import { decode, eventsOK } from './frames.ts';
+import {
+  encode,
+  notice,
+  natural,
+  version,
+  type Request,
+  type Member,
+  type Profile,
+  type Packet,
+  type Frame,
+} from './protocol.ts';
+import type { ClientInputState, GameWorldState, GameEvent, MatchConfig } from '../shared/gameTypes.ts';
+export type Phase =
+  | 'DISCONNECTED'
+  | 'CONNECTING'
+  | 'IN_LOBBY'
+  | 'WAITING'
+  | 'NEGOTIATING'
+  | 'CONNECTED'
+  | 'STARTING'
+  | 'PLAYING'
+  | 'RECONNECTING'
+  | 'ENDED'
+  | 'ERROR';
+export const idle = { up: false, down: false, left: false, right: false, fire: false };
+type Hooks = {
+  refresh: () => void;
+  exit: (reason: string) => void;
+  render: (w: GameWorldState, frame: Frame) => void;
+  events: (events: GameEvent[]) => void;
+  sequence: (n: number) => void;
+};
+export class P2PClient {
+  phase: Phase = 'DISCONNECTED';
+  id = '';
+  code = '';
+  members: Member[] = [];
+  peers = new Map<string, Peer>();
+  warning = '';
+  tick = 0;
+  gaps = 0;
+  rates = '';
+  private token = '';
+  private ws?: WebSocket;
+  private sim?: HostSimulation;
+  private world?: GameWorldState;
+  private last = performance.now();
+  private timer?: ReturnType<typeof setInterval>;
+  private beat = 0;
+  private seq = 0;
+  private action = 0;
+  private input: ClientInputState = idle;
+  private frames = 0;
+  private previousInputs = 0;
+  private lastEvent = -1;
+  private closed = false;
+  private deadline = 0;
+  constructor(
+    private hooks: Hooks,
+    readonly config: MatchConfig,
+  ) {}
+  get host() {
+    return !!this.token;
+  }
+  get connected() {
+    return Array.from(this.peers.values()).filter((p) => p.open).length;
+  }
+  get state(): Phase {
+    return Array.from(this.peers.values()).some((p) => p.recovering) ? 'RECONNECTING' : this.phase;
+  }
+  get canStart() {
+    return (
+      this.host &&
+      this.phase === 'CONNECTED' &&
+      this.connected === this.members.length - 1 &&
+      this.connected > 0 &&
+      this.members.every((m) => m.status === 'ready')
+    );
+  }
+  get stats() {
+    return {
+      tick: this.tick,
+      rate: this.rates,
+      gaps: this.sim?.gaps ?? this.gaps,
+      frameMs: this.sim?.frameMs.toFixed(1),
+      players: this.members.filter((m) => m.status === 'ready').length,
+      links: Array.from(this.peers.values(), (p) => ({
+        ice: p.pc.iceConnectionState,
+        state: p.pc.connectionState,
+        buffer: p.buffered,
+        drops: p.drops,
+        rtt: p.rtt,
+      })),
+    };
+  }
+  private send(msg: Request) {
+    if (this.ws?.readyState === 1 && this.ws.bufferedAmount < 131072) this.ws.send(encode(msg));
+    else this.close('Mất kết nối máy chủ LAN.');
+  }
+  connect(profile: Profile, code?: string) {
+    if (this.phase !== 'DISCONNECTED' || this.closed) return;
+    if (!window.RTCPeerConnection) return this.close('Trình duyệt không hỗ trợ WebRTC.');
+    this.phase = 'CONNECTING';
+    this.hooks.refresh();
+    const url = new URL('/p2p', location.href);
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = (this.ws = new WebSocket(url));
+    ws.onopen = () => this.send(code ? { type: 'join', profile, code } : { type: 'create', profile });
+    ws.onclose = () => this.close('Mất kết nối máy chủ LAN. Trận đấu kết thúc.');
+    ws.onmessage = (e) => {
+      if (this.closed) return;
+      try {
+        const m: unknown = JSON.parse(e.data);
+        if (!notice(m)) throw Error();
+        this.last = performance.now();
+        switch (m.type) {
+          case 'beat':
+            return;
+          case 'error':
+            return this.close(m.reason);
+          case 'room':
+            if (this.phase !== 'CONNECTING') throw Error();
+            this.id = m.id;
+            this.code = m.code;
+            this.token = m.token ?? '';
+            this.phase = this.host ? 'IN_LOBBY' : 'WAITING';
+            break;
+          case 'list':
+            this.update(m.members);
+            break;
+          case 'signal':
+            void this.peers.get(m.id)?.apply(m.data);
+            return;
+          case 'locked':
+            if (!this.host || this.phase !== 'STARTING') throw Error();
+            this.sim = new HostSimulation(
+              this.members.filter((m) => m.status === 'ready'),
+              this.config,
+              (m) => this.publish(m),
+            );
+            this.sim.start();
+            break;
+        }
+        this.hooks.refresh();
+      } catch {
+        this.close('Lỗi giao thức LAN.');
+      }
+    };
+    this.timer = setInterval(() => {
+      if (this.closed) return;
+      const now = performance.now();
+      if (now - this.last > 11000 || (this.deadline && now > this.deadline))
+        return this.close('Máy chủ hoặc chủ phòng không phản hồi.');
+      if (this.phase === 'PLAYING') this.transmit();
+      if (++this.beat % 20 === 0) {
+        if (ws.readyState === 1) this.send({ type: 'beat' });
+        const count = this.sim?.inputs ?? this.seq;
+        this.rates = `${this.frames} snapshots/s · ${count - this.previousInputs} inputs/s`;
+        this.previousInputs = count;
+        this.frames = 0;
+        this.hooks.refresh();
+      }
+    }, 50);
+  }
+  private update(members: Member[]) {
+    const me = members.find((m) => m.id === this.id);
+    if (!me) throw Error();
+    this.members = members;
+    for (const [id, p] of this.peers)
+      if (!members.some((m) => m.id === id)) {
+        p.close();
+        this.peers.delete(id);
+        this.sim?.remove(id);
+      }
+    if (this.sim) {
+      if (members.length === 1 && this.phase !== 'ENDED')
+        return this.close('Người chơi cuối cùng đã rời phòng.');
+      this.broadcast({ type: 'players', members });
+      return;
+    }
+    if (this.phase === 'STARTING' || this.phase === 'PLAYING' || this.phase === 'ENDED') return;
+    if (me.status === 'pending') return;
+    for (const member of this.host ? members.slice(1) : members.slice(0, 1)) {
+      const id = member.id;
+      if (member.status === 'pending' || this.peers.has(id)) continue;
+      const peer = new Peer(
+        id,
+        this.id,
+        this.host,
+        (data) => this.send({ type: 'signal', id, data }),
+        (m, fast) => this.receive(id, m, fast),
+        () => {
+          if (!this.host) this.send({ type: 'ready' });
+          else peer.send({ type: 'players', members: this.members.filter((m) => m.status !== 'pending') });
+          this.status();
+        },
+        (why) => {
+          const reason = `${why} · Kiểm tra Wi-Fi và chế độ cách ly thiết bị.`;
+          if (!this.host) return this.close('Mất kết nối chủ phòng. ' + reason);
+          this.warning = reason;
+          this.sim?.remove(id);
+          this.remove(id);
+          this.hooks.refresh();
+        },
+      );
+      this.peers.set(id, peer);
+    }
+    this.status();
+    if (this.host)
+      this.broadcast({ type: 'players', members: members.filter((m) => m.status !== 'pending') });
+  }
+  private status() {
+    if (!['IN_LOBBY', 'WAITING', 'NEGOTIATING', 'CONNECTED'].includes(this.phase)) return;
+    this.phase =
+      this.peers.size === 0 ? 'IN_LOBBY' : this.connected === this.peers.size ? 'CONNECTED' : 'NEGOTIATING';
+    this.hooks.refresh();
+  }
+  accept(id: string) {
+    this.send({ type: 'accept', token: this.token, id });
+  }
+  remove(id: string) {
+    this.send({ type: 'remove', token: this.token, id });
+  }
+  start() {
+    if (this.canStart) {
+      this.phase = 'STARTING';
+      this.deadline = performance.now() + 10000;
+      this.send({ type: 'lock', token: this.token });
+      this.hooks.refresh();
+    }
+  }
+  private broadcast(m: Packet) {
+    for (const p of this.peers.values()) p.send(m);
+  }
+  private publish(m: Packet) {
+    this.broadcast(m);
+    if (m.type === 'events') this.hooks.events(m.events);
+    if (this.sim && (m.type === 'snapshot' || m.type === 'map' || m.type === 'end'))
+      this.render(this.sim.world, m);
+  }
+  private render(world: GameWorldState, f: Frame) {
+    this.world = world;
+    this.tick = f.tick;
+    this.frames++;
+    this.phase = f.type === 'end' ? 'ENDED' : 'PLAYING';
+    this.deadline = this.host || this.phase === 'ENDED' ? 0 : performance.now() + 9000;
+    this.hooks.render(world, f);
+  }
+  private receive(id: string, m: Record<string, unknown>, fast: boolean) {
+    if (this.closed || this.phase === 'ENDED') return;
+    if (this.host) {
+      if (this.phase === 'PLAYING' && (fast ? m.type === 'input' : m.type === 'fire'))
+        this.sim?.accept(id, m);
+      return;
+    }
+    if (!fast && m.type === 'players') {
+      if (notice({ v: version, type: 'list', members: m.members }) && this.world)
+        this.members = m.members as Member[];
+      return;
+    }
+    if (!fast && m.type === 'events' && natural(m.tick) && m.tick > this.lastEvent && eventsOK(m.events)) {
+      this.lastEvent = m.tick;
+      this.hooks.events(m.events);
+      return;
+    }
+    if (fast !== (m.type === 'snapshot')) return;
+    const decoded = decode(m, this.world);
+    if (!decoded) return;
+    const { frame, world } = decoded;
+    if (!world.tanks.some((t) => t.id === this.id) || !world.tanks.some((t) => t.id === id)) return;
+    if (frame.type === 'map') this.phase = 'STARTING';
+    else this.gaps += Math.max(0, Math.floor((frame.tick - this.tick) / 3) - 1);
+    this.render(world, frame);
+  }
+  control(input: ClientInputState) {
+    if (this.phase !== 'PLAYING') return;
+    if (input.fire !== this.input.fire) {
+      const action = { type: 'fire' as const, seq: ++this.action, down: input.fire };
+      if (this.host) this.sim?.accept(this.id, action);
+      else this.broadcast(action);
+    }
+    this.input = input;
+    if (this.host) this.transmit();
+  }
+  private transmit() {
+    const m = { type: 'input' as const, seq: ++this.seq, input: this.input };
+    this.hooks.sequence(m.seq);
+    if (this.host) this.sim?.accept(this.id, m);
+    else this.broadcast(m);
+  }
+  close(reason = '') {
+    if (this.closed) return;
+    this.closed = true;
+    this.phase = reason ? 'ERROR' : 'DISCONNECTED';
+    clearInterval(this.timer);
+    this.sim?.stop();
+    this.sim = undefined;
+    this.world = undefined;
+    this.token = '';
+    this.input = idle;
+    this.ws?.close();
+    for (const p of this.peers.values()) p.close();
+    this.peers.clear();
+    this.hooks.exit(reason);
+  }
+}

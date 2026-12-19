@@ -1,0 +1,1026 @@
+import { signaling } from './src/p2p/rooms.ts';
+import dgram from 'node:dgram';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import { WebSocket, WebSocketServer } from 'ws';
+import type {
+  AvatarId,
+  ClientInputState,
+  ClientMessage,
+  GameEvent,
+  GameModeId,
+  GameWorldState,
+  LocalDiscoveryPeer,
+  MatchConfig,
+  NetworkInfoResponse,
+  NetworkInterfaceInfo,
+  RoomPlayerInfo,
+  RoomSummary,
+  ServerMessage,
+  TankSkinId,
+  TeamId,
+} from './src/shared/gameTypes.ts';
+import { TANK_COLOR_ORDER, TANK_SKINS } from './src/shared/gameTypes.ts';
+import { createWorld, stepWorld } from './src/shared/tankEngine.ts';
+import type { PlayerSeed } from './src/shared/tankEngine.ts';
+
+const preview = process.env.TANK_PREVIEW === '1';
+if (preview) process.once('disconnect', () => process.exit(0));
+const PORT = Number(process.env.PORT) || 3000;
+// `npm start` chạy `node server.ts --prod` (chạy được cả trên Windows, không cần đặt biến môi trường).
+// Render tự đặt NODE_ENV=production nên cũng nhận ra chế độ production.
+const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
+const UDP_DISCOVERY_PORT = 41234;
+const INSTANCE_ID = `mt_${Math.random().toString(36).slice(2, 10)}`;
+
+export const FIXED_SIM_DT = 1 / 60;
+export const MAX_SIM_STEPS_PER_TICK = 5;
+export const SNAPSHOT_HZ = 50;
+const SNAPSHOT_INTERVAL_SEC = 1 / SNAPSHOT_HZ;
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+function serializeWorldForSnapshot(
+  world: GameWorldState,
+  includeMaze: boolean
+): Omit<GameWorldState, 'maze'> & { maze?: GameWorldState['maze'] } {
+  return {
+    tick: world.tick,
+    phase: world.phase,
+    phaseTimer: round2(world.phaseTimer),
+    roundNumber: world.roundNumber,
+    gameMode: world.gameMode,
+    config: world.config,
+    maze: includeMaze ? world.maze : undefined,
+    tanks: world.tanks.map((t) => ({
+      ...t,
+      x: round2(t.x),
+      y: round2(t.y),
+      angle: round4(t.angle),
+      vx: round2(t.vx),
+      vy: round2(t.vy),
+      cooldown: round2(t.cooldown),
+      recoil: round2(t.recoil),
+      invulnerableTimer: round2(t.invulnerableTimer),
+      respawnTimer: t.respawnTimer !== undefined ? round2(t.respawnTimer) : undefined,
+    })),
+    bullets: world.bullets.map((b) => ({
+      ...b,
+      x: round2(b.x),
+      y: round2(b.y),
+      vx: round2(b.vx),
+      vy: round2(b.vy),
+      ttl: round2(b.ttl),
+      selfGrace: round2(b.selfGrace),
+    })),
+    powerUps: world.powerUps.map((p) => ({
+      ...p,
+      x: round2(p.x),
+      y: round2(p.y),
+      bobPhase: round2(p.bobPhase),
+    })),
+    powerUpSpawnTimer: round2(world.powerUpSpawnTimer),
+    teamScores: world.teamScores,
+    controlZone: world.controlZone
+      ? {
+          ...world.controlZone,
+          progress: round4(world.controlZone.progress),
+          tickAccumulator: round2(world.controlZone.tickAccumulator),
+        }
+      : undefined,
+    flags: world.flags
+      ? world.flags.map((f) => ({
+          ...f,
+          x: round2(f.x),
+          y: round2(f.y),
+          returnTimer: round2(f.returnTimer),
+        }))
+      : undefined,
+    roundWinnerId: world.roundWinnerId,
+    roundWinnerName: world.roundWinnerName,
+    matchWinnerId: world.matchWinnerId,
+    matchWinnerName: world.matchWinnerName,
+  };
+}
+
+interface ConnectedClient {
+  id: string;
+  ws: WebSocket;
+  roomId: string | null;
+  subscribedLobby: boolean;
+}
+
+interface ServerRoom {
+  id: string;
+  code: string;
+  name: string;
+  hostClientId: string;
+  config: MatchConfig;
+  players: Array<RoomPlayerInfo & { clientId: string | null }>;
+  inputs: Record<string, ClientInputState>;
+  pendingFire: Record<string, boolean>;
+  lastProcessedSeq: Record<string, number>;
+  world: GameWorldState;
+  lastStepAt: number;
+  simAccumulator: number;
+  snapshotAccumulator: number;
+  pendingEvents: GameEvent[];
+  lastSentRound: number;
+}
+
+const clients = new Map<string, ConnectedClient>();
+const rooms = new Map<string, ServerRoom>();
+const discoveredPeers = new Map<string, LocalDiscoveryPeer>();
+
+function getLocalNetworkInterfaces(): { urls: NetworkInterfaceInfo[]; broadcasts: string[] } {
+  const ifaces = os.networkInterfaces();
+  const urls: NetworkInterfaceInfo[] = [];
+  const broadcasts = new Set<string>(['255.255.255.255']);
+
+  for (const [name, entries] of Object.entries(ifaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (entry.family !== 'IPv4' || entry.internal) continue;
+      const addr = entry.address;
+      if (addr.startsWith('169.254.')) continue;
+      const isHotspotLikely =
+        addr.startsWith('192.168.43.') ||
+        addr.startsWith('172.20.10.') ||
+        addr.startsWith('192.168.137.') ||
+        addr.startsWith('192.168.') ||
+        addr.startsWith('10.');
+
+      urls.push({
+        name,
+        address: addr,
+        url: `http://${addr}:${PORT}`,
+        isHotspotLikely,
+      });
+
+      if (entry.netmask) {
+        const ipParts = addr.split('.').map(Number);
+        const maskParts = entry.netmask.split('.').map(Number);
+        if (ipParts.length === 4 && maskParts.length === 4) {
+          const bcast = ipParts.map((p, idx) => (p | (~maskParts[idx] & 255))).join('.');
+          broadcasts.add(bcast);
+        }
+      }
+    }
+  }
+
+  urls.sort((a, b) => Number(b.isHotspotLikely) - Number(a.isHotspotLikely));
+  return { urls, broadcasts: Array.from(broadcasts) };
+}
+
+const VALID_AVATARS: AvatarId[] = ['commander', 'racer', 'cyber', 'santa', 'cat', 'viking'];
+const VALID_SKIN_SET = new Set<TankSkinId>(TANK_SKINS.map((s) => s.id));
+
+function sanitizeAvatar(val: unknown): AvatarId {
+  return VALID_AVATARS.includes(val as AvatarId) ? (val as AvatarId) : 'commander';
+}
+
+function sanitizeSkin(val: unknown): TankSkinId {
+  return VALID_SKIN_SET.has(val as TankSkinId) ? (val as TankSkinId) : 'classic';
+}
+
+const VALID_GAME_MODES: GameModeId[] = ['classic', 'control', 'ctf', 'tdm'];
+
+function sanitizeGameMode(val: unknown): GameModeId {
+  return VALID_GAME_MODES.includes(val as GameModeId) ? (val as GameModeId) : 'classic';
+}
+
+function pickBalancedTeam(players: Array<{ team?: TeamId }>): TeamId {
+  let red = 0;
+  let blue = 0;
+  for (const p of players) {
+    if (p.team === 'blue') blue += 1;
+    else red += 1;
+  }
+  return red <= blue ? 'red' : 'blue';
+}
+
+function toRoomSummary(room: ServerRoom): RoomSummary {
+  const host = room.players.find((p) => p.isHost) ?? room.players[0];
+  return {
+    id: room.id,
+    code: room.code,
+    name: room.name,
+    hostName: host ? host.name : 'Host',
+    gameMode: room.config.gameMode ?? 'classic',
+    playerCount: room.players.length,
+    maxPlayers: 0,
+    phase: room.world.phase,
+    targetScore: room.config.targetScore,
+    mazeScale: room.config.mazeScale,
+    players: room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      color: p.color,
+      team: p.team,
+      avatarId: p.avatarId,
+      skinId: p.skinId,
+      isHost: p.isHost,
+      isBot: p.isBot,
+      connected: p.connected,
+    })),
+  };
+}
+
+function getAllLocalRoomSummaries(): RoomSummary[] {
+  return Array.from(rooms.values()).map(toRoomSummary);
+}
+
+function getExternalPeersList(): LocalDiscoveryPeer[] {
+  const now = Date.now();
+  for (const [id, peer] of discoveredPeers.entries()) {
+    if (now - peer.lastSeen > 6500) {
+      discoveredPeers.delete(id);
+    }
+  }
+  return Array.from(discoveredPeers.values());
+}
+
+function sendJson(ws: WebSocket, msg: ServerMessage): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(msg));
+  }
+}
+
+function broadcastLobbyList(): void {
+  const msg: ServerMessage = {
+    type: 'rooms:list',
+    rooms: getAllLocalRoomSummaries(),
+    peers: getExternalPeersList(),
+  };
+  for (const client of clients.values()) {
+    if (client.subscribedLobby && client.roomId === null) {
+      sendJson(client.ws, msg);
+    }
+  }
+}
+
+function broadcastRoomUpdate(room: ServerRoom): void {
+  const summary = toRoomSummary(room);
+  for (const p of room.players) {
+    if (p.clientId) {
+      const c = clients.get(p.clientId);
+      if (c) {
+        sendJson(c.ws, { type: 'room:updated', room: summary });
+      }
+    }
+  }
+}
+
+function generateRoomCode(): string {
+  for (let i = 0; i < 40; i += 1) {
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    const exists = Array.from(rooms.values()).some((r) => r.code === code);
+    if (!exists) return code;
+  }
+  return String(Math.floor(10000 + Math.random() * 89999));
+}
+
+function createInitialWaitingWorld(players: RoomPlayerInfo[], config: MatchConfig): GameWorldState {
+  const seeds: PlayerSeed[] = players.map((p) => ({
+    id: p.id,
+    name: p.name,
+    color: p.color,
+    team: p.team,
+    avatarId: p.avatarId,
+    skinId: p.skinId,
+    isBot: p.isBot,
+  }));
+  const world = createWorld(seeds, config, 1);
+  world.phase = 'WAITING';
+  return world;
+}
+
+function removeClientFromRoom(client: ConnectedClient): void {
+  if (!client.roomId) return;
+  const room = rooms.get(client.roomId);
+  client.roomId = null;
+  if (!room) return;
+
+  const idx = room.players.findIndex((p) => p.clientId === client.id);
+  if (idx !== -1) {
+    const wasHost = room.players[idx].isHost;
+    room.players.splice(idx, 1);
+    delete room.inputs[client.id];
+    delete room.pendingFire[client.id];
+    delete room.lastProcessedSeq[client.id];
+
+    if (room.world.phase !== 'WAITING') {
+      const tank = room.world.tanks.find((t) => t.id === client.id);
+      if (tank) {
+        tank.alive = false;
+        // Người đã rời phòng không được hồi sinh thành "xe ma" đứng yên ở các chế độ hồi sinh liên tục
+        tank.respawnTimer = 1e9;
+        tank.vx = 0;
+        tank.vy = 0;
+      }
+    }
+
+    const remainingHumans = room.players.filter((p) => !p.isBot);
+    if (remainingHumans.length === 0) {
+      rooms.delete(room.id);
+      broadcastLobbyList();
+      return;
+    }
+
+    if (wasHost) {
+      remainingHumans[0].isHost = true;
+      room.hostClientId = remainingHumans[0].clientId ?? '';
+    }
+
+    if (room.world.phase === 'WAITING') {
+      room.world = createInitialWaitingWorld(room.players, room.config);
+    }
+    broadcastRoomUpdate(room);
+  }
+  broadcastLobbyList();
+}
+
+function handleClientMessage(client: ConnectedClient, raw: string): void {
+  let msg: ClientMessage;
+  try {
+    msg = JSON.parse(raw) as ClientMessage;
+  } catch {
+    return;
+  }
+
+  if (msg.type === 'ping') {
+    sendJson(client.ws, { type: 'pong', ts: msg.ts });
+    return;
+  }
+
+  if (msg.type === 'rooms:subscribe') {
+    client.subscribedLobby = true;
+    sendJson(client.ws, {
+      type: 'rooms:list',
+      rooms: getAllLocalRoomSummaries(),
+      peers: getExternalPeersList(),
+    });
+    return;
+  }
+
+  if (msg.type === 'room:create') {
+    removeClientFromRoom(client);
+    const cleanPlayer = (msg.playerName || 'Chiến binh').trim().slice(0, 18) || 'Chiến binh';
+    const cleanRoom = (msg.roomName || `Phòng của ${cleanPlayer}`).trim().slice(0, 26) || `Phòng ${cleanPlayer}`;
+    const gameMode = sanitizeGameMode(msg.config?.gameMode);
+    const config: MatchConfig = {
+      targetScore: [3, 5, 10, 15].includes(msg.config?.targetScore) ? msg.config.targetScore : 5,
+      powerUpsEnabled: msg.config?.powerUpsEnabled ?? true,
+      friendlyFire: msg.config?.friendlyFire ?? true,
+      mazeScale: ['compact', 'standard', 'large'].includes(msg.config?.mazeScale)
+        ? msg.config.mazeScale
+        : 'standard',
+      gameMode,
+    };
+
+    const roomId = `room_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const code = generateRoomCode();
+    const player: RoomPlayerInfo & { clientId: string | null } = {
+      id: client.id,
+      clientId: client.id,
+      name: cleanPlayer,
+      color: TANK_COLOR_ORDER[0],
+      team: 'red',
+      avatarId: sanitizeAvatar(msg.avatarId),
+      skinId: sanitizeSkin(msg.skinId),
+      isHost: true,
+      isBot: false,
+      connected: true,
+    };
+
+    const room: ServerRoom = {
+      id: roomId,
+      code,
+      name: cleanRoom,
+      hostClientId: client.id,
+      config,
+      players: [player],
+      inputs: {},
+      pendingFire: {},
+      lastProcessedSeq: {},
+      world: createInitialWaitingWorld([player], config),
+      lastStepAt: Date.now(),
+      simAccumulator: 0,
+      snapshotAccumulator: 0,
+      pendingEvents: [],
+      lastSentRound: -1,
+    };
+
+    rooms.set(roomId, room);
+    client.roomId = roomId;
+
+    sendJson(client.ws, {
+      type: 'room:joined',
+      room: toRoomSummary(room),
+      playerId: client.id,
+      world: room.world,
+    });
+    broadcastLobbyList();
+    return;
+  }
+
+  if (msg.type === 'room:join') {
+    const code = (msg.roomCode || '').replace(/[#\s]+/g, '').toUpperCase();
+    if (!code) {
+      sendJson(client.ws, { type: 'room:error', message: 'Vui lòng nhập mã phòng.' });
+      return;
+    }
+    const targetRoom = Array.from(rooms.values()).find(
+      (r) => r.code.toUpperCase() === code || r.id.toUpperCase() === code
+    );
+    if (!targetRoom) {
+      const peerMatch = getExternalPeersList()
+        .flatMap((p) => p.rooms.map((r) => ({ peerUrl: p.url, room: r })))
+        .find((x) => x.room.code.toUpperCase() === code || x.room.id.toUpperCase() === code);
+      if (peerMatch) {
+        sendJson(client.ws, {
+          type: 'room:redirect',
+          url: `${peerMatch.peerUrl}/?room=${peerMatch.room.code}`,
+          code: peerMatch.room.code,
+        });
+        return;
+      }
+      sendJson(client.ws, { type: 'room:error', message: `Không tìm thấy phòng có mã ${code}.` });
+      return;
+    }
+
+    // Bấm "Vào Phòng" 2 lần (thẻ phòng + nút bên trong) hoặc gửi trùng: đã ở trong phòng này rồi
+    // thì chỉ gửi lại trạng thái, KHÔNG rời rồi vào lại (làm vậy có thể xoá mất phòng).
+    if (client.roomId === targetRoom.id) {
+      sendJson(client.ws, {
+        type: 'room:joined',
+        room: toRoomSummary(targetRoom),
+        playerId: client.id,
+        world: targetRoom.world,
+      });
+      return;
+    }
+
+    const mode = targetRoom.config.gameMode ?? 'classic';
+    const allowMidGameJoin = targetRoom.world.phase === 'PLAYING' && mode !== 'classic';
+    if (targetRoom.world.phase !== 'WAITING' && !allowMidGameJoin) {
+      sendJson(client.ws, { type: 'room:error', message: 'Trận đấu trong phòng này đã bắt đầu.' });
+      return;
+    }
+
+    removeClientFromRoom(client);
+
+    const usedColors = new Set(targetRoom.players.map((p) => p.color));
+    const nextColor =
+      TANK_COLOR_ORDER.find((c) => !usedColors.has(c)) ??
+      TANK_COLOR_ORDER[targetRoom.players.length % TANK_COLOR_ORDER.length];
+    const cleanName = (msg.playerName || `Người chơi ${targetRoom.players.length + 1}`).trim().slice(0, 18) || `Người chơi ${targetRoom.players.length + 1}`;
+    const assignedTeam = pickBalancedTeam(targetRoom.players);
+    const assignedAvatar = sanitizeAvatar(msg.avatarId);
+    const assignedSkin = sanitizeSkin(msg.skinId);
+
+    targetRoom.players.push({
+      id: client.id,
+      clientId: client.id,
+      name: cleanName,
+      color: nextColor,
+      team: assignedTeam,
+      avatarId: assignedAvatar,
+      skinId: assignedSkin,
+      isHost: false,
+      isBot: false,
+      connected: true,
+    });
+
+    if (targetRoom.world.phase === 'WAITING') {
+      targetRoom.world = createInitialWaitingWorld(targetRoom.players, targetRoom.config);
+    } else if (allowMidGameJoin) {
+      const m = targetRoom.world.maze;
+      const sx =
+        mode === 'ctf' || mode === 'tdm'
+          ? assignedTeam === 'blue'
+            ? (m.cols - 0.5) * m.cellSize
+            : 0.5 * m.cellSize
+          : 0.5 * m.cellSize;
+      const sy = (Math.floor(m.rows / 2) + 0.5) * m.cellSize;
+      targetRoom.world.tanks.push({
+        id: client.id,
+        name: cleanName,
+        color:
+          mode === 'ctf' || mode === 'tdm'
+            ? assignedTeam === 'blue'
+              ? 'cobalt'
+              : 'crimson'
+            : nextColor,
+        team: mode === 'ctf' || mode === 'tdm' ? assignedTeam : undefined,
+        avatarId: assignedAvatar,
+        skinId: assignedSkin,
+        x: sx,
+        y: sy,
+        angle: assignedTeam === 'blue' ? Math.PI : 0,
+        vx: 0,
+        vy: 0,
+        alive: true,
+        respawnTimer: 0,
+        score: 0,
+        isBot: false,
+        botDifficulty: 'normal',
+        activePowerUp: null,
+        powerUpAmmo: 0,
+        hasShield: false,
+        maxBullets: 5,
+        cooldown: 0.3,
+        recoil: 0,
+        invulnerableTimer: 1.6,
+      });
+    }
+
+    client.roomId = targetRoom.id;
+
+    sendJson(client.ws, {
+      type: 'room:joined',
+      room: toRoomSummary(targetRoom),
+      playerId: client.id,
+      world: targetRoom.world,
+    });
+    broadcastRoomUpdate(targetRoom);
+    broadcastLobbyList();
+    return;
+  }
+
+  if (msg.type === 'room:leave') {
+    removeClientFromRoom(client);
+    sendJson(client.ws, { type: 'room:left' });
+    return;
+  }
+
+  const room = client.roomId ? rooms.get(client.roomId) : undefined;
+  if (!room) return;
+
+  if (msg.type === 'room:add_bot') {
+    if (room.hostClientId !== client.id || room.world.phase !== 'WAITING') {
+      return;
+    }
+    const usedColors = new Set(room.players.map((p) => p.color));
+    const nextColor =
+      TANK_COLOR_ORDER.find((c) => !usedColors.has(c)) ??
+      TANK_COLOR_ORDER[room.players.length % TANK_COLOR_ORDER.length];
+    const botIdx = room.players.filter((p) => p.isBot).length + 1;
+    const team: TeamId =
+      msg.team === 'red' || msg.team === 'blue' ? msg.team : pickBalancedTeam(room.players);
+    room.players.push({
+      id: `bot_${Date.now()}_${botIdx}`,
+      clientId: null,
+      name: `Bot ${botIdx}`,
+      color: nextColor,
+      team,
+      skinId: TANK_SKINS[Math.floor(Math.random() * TANK_SKINS.length)].id,
+      isHost: false,
+      isBot: true,
+      connected: true,
+    });
+    room.world = createInitialWaitingWorld(room.players, room.config);
+    broadcastRoomUpdate(room);
+    broadcastLobbyList();
+    return;
+  }
+
+  if (msg.type === 'room:remove_bot') {
+    if (room.hostClientId !== client.id || room.world.phase !== 'WAITING') return;
+    const bIdx = room.players.findIndex((p) => p.id === msg.botId && p.isBot);
+    if (bIdx !== -1) {
+      room.players.splice(bIdx, 1);
+      room.world = createInitialWaitingWorld(room.players, room.config);
+      broadcastRoomUpdate(room);
+      broadcastLobbyList();
+    }
+    return;
+  }
+
+  if (msg.type === 'room:set_team') {
+    if (room.world.phase !== 'WAITING') return;
+    const nextTeam: TeamId = msg.team === 'blue' ? 'blue' : 'red';
+    const targetId = msg.targetPlayerId && room.hostClientId === client.id ? msg.targetPlayerId : client.id;
+    const target = room.players.find((p) => p.id === targetId);
+    if (!target) return;
+    if (target.id !== client.id && !(room.hostClientId === client.id && target.isBot)) return;
+    target.team = nextTeam;
+    room.world = createInitialWaitingWorld(room.players, room.config);
+    broadcastRoomUpdate(room);
+    return;
+  }
+
+  if (msg.type === 'room:update_profile') {
+    if (room.world.phase !== 'WAITING') return;
+    const me = room.players.find((p) => p.id === client.id);
+    if (!me) return;
+    const nextName = (msg.playerName || '').trim().slice(0, 18);
+    if (nextName) me.name = nextName;
+    if (msg.avatarId) me.avatarId = sanitizeAvatar(msg.avatarId);
+    if (msg.skinId) me.skinId = sanitizeSkin(msg.skinId);
+    room.world = createInitialWaitingWorld(room.players, room.config);
+    broadcastRoomUpdate(room);
+    broadcastLobbyList();
+    return;
+  }
+
+  if (msg.type === 'room:update_config') {
+    if (room.hostClientId !== client.id || room.world.phase !== 'WAITING') return;
+    room.config = {
+      targetScore: [3, 5, 10, 15].includes(msg.config?.targetScore) ? msg.config.targetScore : room.config.targetScore,
+      powerUpsEnabled: msg.config?.powerUpsEnabled ?? room.config.powerUpsEnabled,
+      friendlyFire: msg.config?.friendlyFire ?? room.config.friendlyFire,
+      mazeScale: ['compact', 'standard', 'large'].includes(msg.config?.mazeScale)
+        ? msg.config.mazeScale
+        : room.config.mazeScale,
+      gameMode: msg.config?.gameMode ? sanitizeGameMode(msg.config.gameMode) : room.config.gameMode,
+    };
+    room.world = createInitialWaitingWorld(room.players, room.config);
+    broadcastRoomUpdate(room);
+    broadcastLobbyList();
+    return;
+  }
+
+  if (msg.type === 'room:start' || msg.type === 'room:rematch') {
+    if (room.hostClientId !== client.id) return;
+    // Bắt đầu chỉ khi đang chờ; tái đấu chỉ khi trận đã kết thúc (tránh reset giữa trận)
+    if (msg.type === 'room:start' && room.world.phase !== 'WAITING') return;
+    if (msg.type === 'room:rematch' && room.world.phase !== 'MATCH_END') return;
+    if (room.players.length < 2) {
+      sendJson(client.ws, { type: 'room:error', message: 'Cần ít nhất 2 xe tăng để bắt đầu trận đấu.' });
+      return;
+    }
+
+    const mode = room.config.gameMode ?? 'classic';
+    if (mode === 'ctf' || mode === 'tdm') {
+      const redCount = room.players.filter((p) => p.team !== 'blue').length;
+      const blueCount = room.players.filter((p) => p.team === 'blue').length;
+      if (redCount === 0 || blueCount === 0) {
+        sendJson(client.ws, {
+          type: 'room:error',
+          message: 'Mỗi đội (Đỏ & Xanh) cần ít nhất 1 xe tăng để bắt đầu.',
+        });
+        return;
+      }
+    }
+
+    const seeds: PlayerSeed[] = room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      color: p.color,
+      team: p.team,
+      avatarId: p.avatarId,
+      skinId: p.skinId,
+      isBot: p.isBot,
+      botDifficulty: 'hard',
+    }));
+
+    room.world = createWorld(seeds, room.config, 1);
+    room.inputs = {};
+    room.pendingFire = {};
+    room.lastProcessedSeq = {};
+    room.pendingEvents = [];
+    room.lastSentRound = room.world.roundNumber;
+    room.lastStepAt = Date.now();
+    room.simAccumulator = 0;
+    room.snapshotAccumulator = 0;
+
+    const snap: ServerMessage = {
+      type: 'world:snapshot',
+      serverTime: Date.now(),
+      lastProcessedSeq: { ...room.lastProcessedSeq },
+      world: serializeWorldForSnapshot(room.world, true),
+      events: [],
+    };
+    for (const p of room.players) {
+      if (p.clientId) {
+        const c = clients.get(p.clientId);
+        if (c) sendJson(c.ws, snap);
+      }
+    }
+    broadcastRoomUpdate(room);
+    broadcastLobbyList();
+    return;
+  }
+
+  if (msg.type === 'input:update') {
+    const incomingSeq = Number(msg.seq ?? 0);
+    if (Number.isFinite(incomingSeq) && incomingSeq > 0) {
+      const prevSeq = room.lastProcessedSeq[client.id] ?? 0;
+      if (incomingSeq <= prevSeq) {
+        return;
+      }
+      room.lastProcessedSeq[client.id] = incomingSeq;
+    }
+
+    const rawJx = Number(msg.input?.joyX ?? 0);
+    const rawJy = Number(msg.input?.joyY ?? 0);
+    const joyX = Number.isFinite(rawJx) ? Math.max(-1, Math.min(1, rawJx)) : 0;
+    const joyY = Number.isFinite(rawJy) ? Math.max(-1, Math.min(1, rawJy)) : 0;
+    const firePressed = Boolean(msg.input?.fire);
+    if (firePressed) {
+      room.pendingFire[client.id] = true;
+    }
+    room.inputs[client.id] = {
+      up: Boolean(msg.input?.up),
+      down: Boolean(msg.input?.down),
+      left: Boolean(msg.input?.left),
+      right: Boolean(msg.input?.right),
+      fire: firePressed,
+      joyX,
+      joyY,
+    };
+  }
+}
+
+// Authoritative Fixed-Timestep 60Hz Simulation Loop + Configurable Snapshot Rate
+setInterval(() => {
+  const now = Date.now();
+  for (const room of rooms.values()) {
+    if (room.world.phase === 'WAITING' || room.world.phase === 'MATCH_END') {
+      room.lastStepAt = now;
+      room.simAccumulator = 0;
+      continue;
+    }
+
+    const elapsedSec = Math.min(Math.max((now - room.lastStepAt) / 1000, 0), 0.25);
+    room.lastStepAt = now;
+    room.simAccumulator += elapsedSec;
+
+    const prevPhase = room.world.phase;
+    let steps = 0;
+    while (room.simAccumulator >= FIXED_SIM_DT && steps < MAX_SIM_STEPS_PER_TICK) {
+      room.simAccumulator -= FIXED_SIM_DT;
+      steps += 1;
+
+      const stepInputs: Record<string, ClientInputState> = {};
+      for (const [cid, inp] of Object.entries(room.inputs)) {
+        const latchedFire = room.pendingFire[cid];
+        stepInputs[cid] = latchedFire ? { ...inp, fire: true } : inp;
+        room.pendingFire[cid] = false;
+      }
+      for (const [cid, latched] of Object.entries(room.pendingFire)) {
+        if (latched && !stepInputs[cid]) {
+          stepInputs[cid] = {
+            up: false,
+            down: false,
+            left: false,
+            right: false,
+            fire: true,
+          };
+          room.pendingFire[cid] = false;
+        }
+      }
+
+      const events = stepWorld(room.world, stepInputs, FIXED_SIM_DT);
+      if (events.length > 0) {
+        room.pendingEvents.push(...events);
+      }
+      if (room.world.phase !== prevPhase) {
+        break;
+      }
+    }
+
+    // Prevent spiral of death if process paused for long periods
+    if (steps >= MAX_SIM_STEPS_PER_TICK && room.simAccumulator > FIXED_SIM_DT * 2) {
+      room.simAccumulator = 0;
+    }
+
+    room.snapshotAccumulator += elapsedSec;
+    const phaseChanged = room.world.phase !== prevPhase;
+    if (
+      room.snapshotAccumulator >= SNAPSHOT_INTERVAL_SEC ||
+      room.pendingEvents.length > 0 ||
+      phaseChanged
+    ) {
+      if (room.snapshotAccumulator >= SNAPSHOT_INTERVAL_SEC) {
+        room.snapshotAccumulator %= SNAPSHOT_INTERVAL_SEC;
+      } else {
+        room.snapshotAccumulator = 0;
+      }
+
+      const includeMaze = room.world.roundNumber !== room.lastSentRound || phaseChanged;
+      room.lastSentRound = room.world.roundNumber;
+
+      const worldPayload = serializeWorldForSnapshot(room.world, includeMaze);
+
+      const payloadStr = JSON.stringify({
+        type: 'world:snapshot',
+        serverTime: Date.now(),
+        lastProcessedSeq: { ...room.lastProcessedSeq },
+        world: worldPayload,
+        events: room.pendingEvents,
+      } satisfies ServerMessage);
+      room.pendingEvents = [];
+
+      for (const p of room.players) {
+        if (p.clientId) {
+          const c = clients.get(p.clientId);
+          if (c && c.ws.readyState === WebSocket.OPEN) {
+            c.ws.send(payloadStr);
+          }
+        }
+      }
+
+      if (phaseChanged) {
+        broadcastRoomUpdate(room);
+        broadcastLobbyList();
+      }
+    }
+  }
+}, 16);
+
+function startUdpDiscoveryBeacon(): void {
+  try {
+    const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    udp.on('error', () => {
+      // Gracefully ignore if UDP broadcast is restricted in containerized environments
+    });
+
+    udp.on('message', (msgBuffer, rinfo) => {
+      try {
+        const data = JSON.parse(msgBuffer.toString('utf8')) as {
+          app?: string;
+          instanceId?: string;
+          hostname?: string;
+          port?: number;
+          rooms?: RoomSummary[];
+        };
+        if (data.app !== 'mr-thank-local' || !data.instanceId || data.instanceId === INSTANCE_ID) {
+          return;
+        }
+        const peerUrl = `http://${rinfo.address}:${data.port ?? PORT}`;
+        const roomsWithPeer = (data.rooms ?? []).map((r) => ({
+          ...r,
+          sourceUrl: peerUrl,
+          isExternalPeer: true,
+        }));
+        discoveredPeers.set(data.instanceId, {
+          instanceId: data.instanceId,
+          hostname: data.hostname || rinfo.address,
+          url: peerUrl,
+          rooms: roomsWithPeer,
+          lastSeen: Date.now(),
+        });
+      } catch {
+        // Ignore malformed UDP packets
+      }
+    });
+
+    udp.bind(UDP_DISCOVERY_PORT, () => {
+      try {
+        udp.setBroadcast(true);
+      } catch {
+        // Ignore
+      }
+
+      setInterval(() => {
+        const { broadcasts } = getLocalNetworkInterfaces();
+        const payload = Buffer.from(
+          JSON.stringify({
+            app: 'mr-thank-local',
+            instanceId: INSTANCE_ID,
+            hostname: os.hostname(),
+            port: PORT,
+            rooms: getAllLocalRoomSummaries(),
+          })
+        );
+        for (const bcast of broadcasts) {
+          udp.send(payload, 0, payload.length, UDP_DISCOVERY_PORT, bcast, () => {
+            // Ignore send errors on virtual interfaces
+          });
+        }
+      }, 1500);
+    });
+  } catch {
+    // Ignore UDP init failure
+  }
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(express.json());
+
+  app.get('/api/network-info', (_req, res) => {
+    const { urls } = getLocalNetworkInterfaces();
+    const payload: NetworkInfoResponse = {
+      instanceId: INSTANCE_ID,
+      hostname: os.hostname(),
+      port: PORT,
+      urls,
+      discoveredPeers: getExternalPeersList(),
+    };
+    res.json(payload);
+  });
+
+  app.get('/api/rooms', (_req, res) => {
+    res.json({
+      rooms: getAllLocalRoomSummaries(),
+      peers: getExternalPeersList(),
+    });
+  });
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  const p2p = signaling();
+  server.on('upgrade', (req, socket, head) => {
+    const path = req.url?.split('?')[0];
+    const endpoint = path === '/p2p' ? p2p : path === '/ws' ? wss : null;
+    if (!endpoint) { if (IS_PRODUCTION) socket.destroy(); return; }
+    if (endpoint === p2p && req.headers.origin) {
+      const host = preview ? req.headers['x-forwarded-host'] ?? req.headers.host : req.headers.host;
+      if (![`http://${host}`, `https://${host}`].includes(req.headers.origin)) return socket.destroy();
+    }
+    endpoint.handleUpgrade(req, socket, head, ws => endpoint.emit('connection', ws, req));
+  });
+
+  wss.on('connection', (ws) => {
+    const rawSocket = (ws as unknown as { _socket?: { setNoDelay?: (noDelay: boolean) => void } })._socket;
+    rawSocket?.setNoDelay?.(true);
+
+    const clientId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const client: ConnectedClient = {
+      id: clientId,
+      ws,
+      roomId: null,
+      subscribedLobby: false,
+    };
+    clients.set(clientId, client);
+
+    sendJson(ws, { type: 'welcome', clientId, instanceId: INSTANCE_ID });
+
+    ws.on('message', (data) => {
+      try {
+        handleClientMessage(client, String(data));
+      } catch (err) {
+        // Một tin nhắn lỗi không được phép làm sập cả server
+        console.error('Lỗi xử lý tin nhắn client:', err);
+      }
+    });
+
+    ws.on('error', () => {
+      // Lỗi socket (rớt mạng đột ngột...) — 'close' sẽ dọn dẹp ngay sau đó
+    });
+
+    ws.on('close', () => {
+      removeClientFromRoom(client);
+      clients.delete(clientId);
+    });
+  });
+
+  // Keepalive: gửi ping định kỳ để proxy (Render...) không cắt kết nối rảnh trong lúc chờ phòng
+  setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.ping();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  }, 25000);
+
+  if (IS_PRODUCTION) {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  // Fallback for SPA HTML in case dist exists or root requested
+  if (!fs.existsSync(path.resolve(process.cwd(), 'dist')) && IS_PRODUCTION) {
+    console.warn('Không tìm thấy thư mục dist/. Hãy chạy "npm run build" trước khi "npm start".');
+  }
+
+  if (!preview) startUdpDiscoveryBeacon();
+
+  server.listen(PORT, preview ? '127.0.0.1' : '0.0.0.0', () => {
+    if (preview) process.send?.('ready');
+    const { urls } = getLocalNetworkInterfaces();
+    console.log(`Mr Thank running at http://localhost:${PORT}`);
+    if (urls.length > 0) {
+      console.log(`Local Hotspot / LAN URLs: ${urls.map((u) => u.url).join(', ')}`);
+    }
+  });
+}
+
+startServer();
