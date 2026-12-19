@@ -72,15 +72,24 @@ export function compactSdp(rawSdp: string): string {
 
 async function deflateBytes(input: Uint8Array): Promise<Uint8Array | null> {
   if (typeof CompressionStream === 'undefined') return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    await writer.write(input as BufferSource);
-    await writer.close();
-    const buf = await new Response(cs.readable).arrayBuffer();
-    return new Uint8Array(buf);
+    const work = (async () => {
+      const cs = new CompressionStream('deflate-raw');
+      const readPromise = new Response(cs.readable).arrayBuffer();
+      const writer = cs.writable.getWriter();
+      await writer.write(input as BufferSource);
+      await writer.close();
+      return new Uint8Array(await readPromise);
+    })();
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 200);
+    });
+    return await Promise.race([work, timeout]);
   } catch {
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -89,11 +98,11 @@ async function inflateBytes(input: Uint8Array): Promise<Uint8Array> {
     throw new Error('Trình duyệt không hỗ trợ giải nén mã P2P offline.');
   }
   const ds = new DecompressionStream('deflate-raw');
+  const readPromise = new Response(ds.readable).arrayBuffer();
   const writer = ds.writable.getWriter();
   await writer.write(input as BufferSource);
   await writer.close();
-  const buf = await new Response(ds.readable).arrayBuffer();
-  return new Uint8Array(buf);
+  return new Uint8Array(await readPromise);
 }
 
 export async function encodeOfflineSignal(
@@ -213,8 +222,8 @@ function isLanIpv4Candidate(candidate: string): boolean {
 
 export function gatherLocalSdp(
   pc: RTCPeerConnection,
-  maxWaitMs = 950,
-  afterCandidateMs = 200,
+  maxWaitMs = 650,
+  afterCandidateMs = 140,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     let done = false;
@@ -248,7 +257,7 @@ export function gatherLocalSdp(
       }
       if (isLanIpv4Candidate(ev.candidate.candidate)) {
         if (candidateTimer) clearTimeout(candidateTimer);
-        candidateTimer = setTimeout(finish, 90);
+        candidateTimer = setTimeout(finish, 50);
       } else if (!candidateTimer) {
         candidateTimer = setTimeout(finish, afterCandidateMs);
       }

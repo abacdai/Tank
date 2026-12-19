@@ -345,7 +345,7 @@ export class P2PClient {
       void this.startOfflineHost(profile);
     };
     if (!code) {
-      fallbackTimer = setTimeout(fallbackToOffline, 1600);
+      fallbackTimer = setTimeout(fallbackToOffline, 800);
     }
     ws.onopen = () => {
       if (fellBack) return;
