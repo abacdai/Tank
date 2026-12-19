@@ -995,7 +995,16 @@ async function startServer(): Promise<void> {
 
   if (IS_PRODUCTION) {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (base === 'sw.js' || base === 'registerSW.js' || base === 'manifest.webmanifest') {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });

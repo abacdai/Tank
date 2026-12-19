@@ -3,12 +3,86 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      VitePWA({
+        registerType: 'autoUpdate',
+        includeAssets: [],
+        manifest: {
+          id: '/',
+          name: 'Mr Thank',
+          short_name: 'Mr Thank',
+          lang: 'vi',
+          description:
+            'Game đấu xe tăng mê cung Mr Thank hỗ trợ chơi offline, LAN Wi-Fi/Hotspot và đấu LAN P2P.',
+          theme_color: '#F4F1EA',
+          background_color: '#F4F1EA',
+          display: 'standalone',
+          start_url: '/',
+          scope: '/',
+          icons: [
+            {
+              src: '/pwa-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ],
+        },
+        workbox: {
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,webp,woff,woff2}'],
+          globIgnores: ['**/Screenshot_*.jpg'],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/p2p/],
+          runtimeCaching: [
+            {
+              urlPattern: ({url, sameOrigin}) =>
+                sameOrigin &&
+                !url.pathname.startsWith('/api/') &&
+                !url.pathname.startsWith('/ws') &&
+                !url.pathname.startsWith('/p2p') &&
+                /\.(?:js|css|png|jpg|jpeg|svg|webp|woff|woff2|ico)$/i.test(url.pathname),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'mr-thank-static-assets',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+          ],
+        },
+        devOptions: {
+          enabled: true,
+          type: 'module',
+          navigateFallback: 'index.html',
+        },
+      }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

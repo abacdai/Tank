@@ -39,6 +39,8 @@ import { TankCanvas, type NetCanvasStats } from './components/TankCanvas.tsx';
 import { MrThankLogo, TankIcon } from './components/TankIcon.tsx';
 import { TouchControls } from './components/TouchControls.tsx';
 import { WelcomeModal } from './components/WelcomeModal.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { SnapshotBuffer } from './net/snapshotBuffer.ts';
 import { TankPredictor } from './net/prediction.ts';
 import { NetImpairmentSimulator, getNetSimConfig } from './net/netSim.ts';
@@ -1078,15 +1080,18 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setMuted(soundFx.toggleMute())}
-            className="absolute right-3 top-3 z-20 flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] text-[#1C2026] transition-colors hover:bg-white sm:right-5 sm:top-5 sm:h-10 sm:w-10"
-            aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-            title="Bật/Tắt âm thanh (M)"
-          >
-            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-          </button>
+          <div className="absolute right-3 top-3 z-20 flex items-center gap-2 sm:right-5 sm:top-5">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => setMuted(soundFx.toggleMute())}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] text-[#1C2026] transition-colors hover:bg-white sm:h-10 sm:w-10"
+              aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+              title="Bật/Tắt âm thanh (M)"
+            >
+              {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1507,6 +1512,8 @@ export default function App() {
           onClose={() => setShowSkinShop(false)}
         />
       )}
+
+      {screen !== 'PLAYING' && <OfflineIndicator />}
     </div>
   );
 }
