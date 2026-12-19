@@ -12,6 +12,12 @@ import {
   type Packet,
   type Frame,
 } from './protocol.ts';
+import {
+  decodeOfflineAnswer,
+  decodeOfflineOffer,
+  encodeOfflineSignal,
+  gatherLocalSdp,
+} from './offlineSignal.ts';
 import type { ClientInputState, GameWorldState, GameEvent, MatchConfig } from '../shared/gameTypes.ts';
 export type Phase =
   | 'DISCONNECTED'
@@ -56,11 +62,18 @@ export class P2PClient {
   private frames = 0;
   private previousInputs = 0;
   private lastEvent = -1;
+  offline = false;
+  pendingOfferToken = '';
+  answerToken = '';
+  preparingSignal = false;
+  private hostProfile?: Profile;
+  private pendingGuestId = '';
+  private pendingPeer?: Peer;
   private closed = false;
   private deadline = 0;
   constructor(
     private hooks: Hooks,
-    readonly config: MatchConfig,
+    public config: MatchConfig,
   ) {}
   get host() {
     return !!this.token;
@@ -97,8 +110,200 @@ export class P2PClient {
     };
   }
   private send(msg: Request) {
+    if (this.offline) return;
     if (this.ws?.readyState === 1 && this.ws.bufferedAmount < 131072) this.ws.send(encode(msg));
     else this.close('Mất kết nối máy chủ LAN.');
+  }
+  private startLoop() {
+    clearInterval(this.timer);
+    this.timer = setInterval(() => {
+      if (this.closed) return;
+      const now = performance.now();
+      if (!this.offline && (now - this.last > 11000 || (this.deadline && now > this.deadline)))
+        return this.close('Máy chủ hoặc chủ phòng không phản hồi.');
+      if (this.phase === 'PLAYING') this.transmit();
+      if (++this.beat % 20 === 0) {
+        if (!this.offline && this.ws?.readyState === 1) this.send({ type: 'beat' });
+        const count = this.sim?.inputs ?? this.seq;
+        this.rates = `${this.frames} snapshots/s · ${count - this.previousInputs} inputs/s`;
+        this.previousInputs = count;
+        this.frames = 0;
+        this.hooks.refresh();
+      }
+    }, 50);
+  }
+  private makeOfflineId(prefix: string) {
+    return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+  private createOfflinePeer(id: string, isHost: boolean): Peer {
+    const peer = new Peer(
+      id,
+      this.id,
+      isHost,
+      () => {},
+      (m, fast) => this.receive(id, m, fast),
+      () => {
+        const member = this.members.find((m) => m.id === (isHost ? id : this.id));
+        if (member) member.status = 'ready';
+        if (isHost) {
+          this.broadcast({ type: 'players', members: this.members });
+        }
+        this.status();
+      },
+      (why) => {
+        if (this.pendingPeer === peer) {
+          this.pendingPeer = undefined;
+          this.pendingOfferToken = '';
+          this.pendingGuestId = '';
+          this.warning = 'Mã mời đã hết hạn hoặc không kết nối được. Hãy tạo mã mới.';
+          this.hooks.refresh();
+          return;
+        }
+        const reason = `${why} · Hãy đảm bảo 2 máy cùng Wi-Fi/Hotspot (hoặc ESP32 AP không bật cách ly thiết bị).`;
+        if (!this.host) return this.close('Mất kết nối chủ phòng. ' + reason);
+        this.warning = reason;
+        this.sim?.remove(id);
+        this.peers.delete(id);
+        this.members = this.members.filter((m) => m.id !== id);
+        if (this.sim && this.members.length === 1 && this.phase !== 'ENDED') {
+          return this.close('Người chơi cuối cùng đã rời phòng.');
+        }
+        this.broadcast({ type: 'players', members: this.members });
+        this.status();
+      },
+      180000,
+    );
+    return peer;
+  }
+  async startOfflineHost(profile: Profile) {
+    if (this.phase !== 'DISCONNECTED' || this.closed) return;
+    if (!window.RTCPeerConnection) return this.close('Trình duyệt không hỗ trợ WebRTC.');
+    this.offline = true;
+    this.id = this.makeOfflineId('h');
+    this.token = 'offline';
+    this.code = 'OFFLINE';
+    this.hostProfile = profile;
+    this.members = [{ ...profile, id: this.id, status: 'ready' }];
+    this.phase = 'IN_LOBBY';
+    this.startLoop();
+    this.hooks.refresh();
+    await this.createOfflineInvite();
+  }
+  async createOfflineInvite() {
+    if (!this.offline || !this.host || !this.hostProfile || this.closed) return;
+    if (this.members.length >= 4) {
+      this.warning = 'Phòng đã đủ tối đa 4 người chơi.';
+      this.hooks.refresh();
+      return;
+    }
+    this.cancelOfflineInvite();
+    this.warning = '';
+    this.preparingSignal = true;
+    this.hooks.refresh();
+    const guestId = this.makeOfflineId('g');
+    const peer = this.createOfflinePeer(guestId, true);
+    this.pendingPeer = peer;
+    this.pendingGuestId = guestId;
+    try {
+      const sdp = await gatherLocalSdp(peer.pc);
+      if (this.closed || this.pendingPeer !== peer) {
+        peer.close();
+        return;
+      }
+      this.pendingOfferToken = await encodeOfflineSignal({
+        kind: 'offer',
+        hostId: this.id,
+        guestId,
+        hostProfile: this.hostProfile,
+        config: this.config,
+        sdp,
+      });
+    } catch (err) {
+      peer.close();
+      if (this.pendingPeer === peer) {
+        this.pendingPeer = undefined;
+        this.pendingGuestId = '';
+        this.pendingOfferToken = '';
+      }
+      this.warning = err instanceof Error ? err.message : 'Không tạo được mã mời offline.';
+    } finally {
+      this.preparingSignal = false;
+      this.hooks.refresh();
+    }
+  }
+  cancelOfflineInvite() {
+    if (this.pendingPeer) {
+      const p = this.pendingPeer;
+      this.pendingPeer = undefined;
+      p.close();
+    }
+    this.pendingGuestId = '';
+    this.pendingOfferToken = '';
+    this.hooks.refresh();
+  }
+  async acceptOfflineAnswer(token: string) {
+    if (!this.offline || !this.host || this.closed) return;
+    if (!this.pendingPeer || !this.pendingGuestId) {
+      throw new Error('Chưa có mã mời nào đang chờ. Hãy bấm tạo mã mời trước.');
+    }
+    const answer = await decodeOfflineAnswer(token);
+    if (answer.guestId !== this.pendingGuestId) {
+      throw new Error('Mã phản hồi không khớp với mã mời hiện tại.');
+    }
+    const peer = this.pendingPeer;
+    this.pendingPeer = undefined;
+    this.pendingOfferToken = '';
+    this.pendingGuestId = '';
+    this.warning = '';
+    peer.resetTimeout(25000);
+    this.peers.set(answer.guestId, peer);
+    this.members = [
+      ...this.members.filter((m) => m.id !== answer.guestId),
+      { ...answer.guestProfile, id: answer.guestId, status: 'accepted' },
+    ];
+    this.status();
+    await peer.apply({ type: 'answer', sdp: answer.sdp });
+    this.hooks.refresh();
+  }
+  async joinOfflineOffer(profile: Profile, offerToken: string) {
+    if (this.phase !== 'DISCONNECTED' || this.closed) return;
+    if (!window.RTCPeerConnection) return this.close('Trình duyệt không hỗ trợ WebRTC.');
+    this.preparingSignal = true;
+    this.hooks.refresh();
+    try {
+      const offer = await decodeOfflineOffer(offerToken);
+      this.offline = true;
+      this.id = offer.guestId;
+      this.token = '';
+      this.code = 'OFFLINE';
+      this.config = offer.config;
+      this.members = [
+        { ...offer.hostProfile, id: offer.hostId, status: 'ready' },
+        { ...profile, id: offer.guestId, status: 'accepted' },
+      ];
+      const peer = this.createOfflinePeer(offer.hostId, false);
+      peer.resetTimeout(180000);
+      this.peers.set(offer.hostId, peer);
+      this.phase = 'NEGOTIATING';
+      this.startLoop();
+      await peer.apply({ type: 'offer', sdp: offer.sdp });
+      const answerSdp = await gatherLocalSdp(peer.pc);
+      if (this.closed) {
+        peer.close();
+        return;
+      }
+      this.answerToken = await encodeOfflineSignal({
+        kind: 'answer',
+        guestId: offer.guestId,
+        guestProfile: profile,
+        sdp: answerSdp,
+      });
+    } catch (err) {
+      this.close(err instanceof Error ? err.message : 'Không đọc được mã mời P2P.');
+    } finally {
+      this.preparingSignal = false;
+      this.hooks.refresh();
+    }
   }
   connect(profile: Profile, code?: string) {
     if (this.phase !== 'DISCONNECTED' || this.closed) return;
@@ -222,15 +427,35 @@ export class P2PClient {
     this.send({ type: 'accept', token: this.token, id });
   }
   remove(id: string) {
+    if (this.offline) {
+      this.peers.get(id)?.close();
+      this.peers.delete(id);
+      this.sim?.remove(id);
+      this.members = this.members.filter((m) => m.id !== id);
+      this.broadcast({ type: 'players', members: this.members });
+      this.status();
+      return;
+    }
     this.send({ type: 'remove', token: this.token, id });
   }
   start() {
-    if (this.canStart) {
+    if (!this.canStart) return;
+    if (this.offline) {
+      this.cancelOfflineInvite();
       this.phase = 'STARTING';
-      this.deadline = performance.now() + 10000;
-      this.send({ type: 'lock', token: this.token });
+      this.sim = new HostSimulation(
+        this.members.filter((m) => m.status === 'ready'),
+        this.config,
+        (m) => this.publish(m),
+      );
+      this.sim.start();
       this.hooks.refresh();
+      return;
     }
+    this.phase = 'STARTING';
+    this.deadline = performance.now() + 10000;
+    this.send({ type: 'lock', token: this.token });
+    this.hooks.refresh();
   }
   private broadcast(m: Packet) {
     for (const p of this.peers.values()) p.send(m);
@@ -257,8 +482,10 @@ export class P2PClient {
       return;
     }
     if (!fast && m.type === 'players') {
-      if (notice({ v: version, type: 'list', members: m.members }) && this.world)
+      if (notice({ v: version, type: 'list', members: m.members }) && (this.world || this.offline)) {
         this.members = m.members as Member[];
+        this.hooks.refresh();
+      }
       return;
     }
     if (!fast && m.type === 'events' && natural(m.tick) && m.tick > this.lastEvent && eventsOK(m.events)) {
@@ -301,6 +528,11 @@ export class P2PClient {
     this.world = undefined;
     this.token = '';
     this.input = idle;
+    this.pendingOfferToken = '';
+    this.answerToken = '';
+    this.pendingPeer?.close();
+    this.pendingPeer = undefined;
+    this.pendingGuestId = '';
     this.ws?.close();
     for (const p of this.peers.values()) p.close();
     this.peers.clear();

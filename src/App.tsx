@@ -627,8 +627,7 @@ export default function App() {
     seqRef.current = 0;
     setPaused(false);
   };
-  const connectP2P = (config: MatchConfig, code?: string) => {
-    if (session.current) return;
+  const createP2PClient = (config: MatchConfig) => {
     resetP2P();
     setP2PError('');
     const client = new P2PClient({
@@ -659,7 +658,28 @@ export default function App() {
       }
     }, config);
     session.current = client;
+    return client;
+  };
+  const connectP2P = (config: MatchConfig, code?: string) => {
+    if (session.current) return;
+    const client = createP2PClient(config);
     client.connect({ name: playerName, avatarId, skinId }, code);
+  };
+  const connectOfflineHost = (config: MatchConfig) => {
+    if (session.current) return;
+    const client = createP2PClient(config);
+    void client.startOfflineHost({ name: playerName, avatarId, skinId });
+  };
+  const connectOfflineGuest = (offerToken: string) => {
+    if (session.current) return;
+    const client = createP2PClient({
+      targetScore: 5,
+      mazeScale: 'standard',
+      gameMode: 'classic',
+      powerUpsEnabled: true,
+      friendlyFire: true,
+    });
+    void client.joinOfflineOffer({ name: playerName, avatarId, skinId }, offerToken);
   };
   useEffect(() => {
     const leave = () => session.current?.close();
@@ -1095,7 +1115,16 @@ export default function App() {
         </div>
       )}
 
-      {screen === 'P2P' && <P2PLobby session={session.current} error={p2pError} back={returnToTitle} connect={connectP2P} />}
+      {screen === 'P2P' && (
+        <P2PLobby
+          session={session.current}
+          error={p2pError}
+          back={returnToTitle}
+          connect={connectP2P}
+          connectOfflineHost={connectOfflineHost}
+          connectOfflineGuest={connectOfflineGuest}
+        />
+      )}
       {screen === 'HOTSPOT_LOBBY' && (
         <HotspotLobby
           playerName={playerName}

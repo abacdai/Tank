@@ -5,11 +5,12 @@ interface QrCodeSvgProps {
   value: string;
   size?: number;
   className?: string;
+  level?: 'L' | 'M' | 'Q' | 'H';
 }
 
-export function QrCodeSvg({ value, size = 148, className = '' }: QrCodeSvgProps) {
+export function QrCodeSvg({ value, size = 148, className = '', level = 'M' }: QrCodeSvgProps) {
   const modules = useMemo(() => {
-    const qr = qrcode(0, 'M');
+    const qr = qrcode(0, level);
     qr.addData(value);
     qr.make();
     const count = qr.getModuleCount();

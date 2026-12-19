@@ -24,6 +24,7 @@ export class Peer {
     private receive: (m: Record<string, unknown>, fast: boolean) => void,
     private ready: () => void,
     private lost: (reason: string) => void,
+    private connectTimeoutMs = 20000,
   ) {
     const p = this.pc;
     p.onicecandidate = ({ candidate: c }) => {
@@ -40,7 +41,7 @@ export class Peer {
     this.timer = setInterval(() => {
       const now = performance.now();
       this.recovering = this.open && (now - this.last > 3500 || p.connectionState === 'disconnected');
-      if (now - this.last > (this.open ? 9000 : 20000)) this.fail('ICE timeout');
+      if (now - this.last > (this.open ? 9000 : this.connectTimeoutMs)) this.fail('ICE timeout');
       else if (this.open) this.send({ type: 'ping', time: now });
     }, 1000);
     if (host) {
@@ -72,6 +73,10 @@ export class Peer {
     } catch {
       this.fail('SDP / ICE');
     }
+  }
+  resetTimeout(ms = 20000) {
+    this.connectTimeoutMs = ms;
+    this.last = performance.now();
   }
   private attach(c: RTCDataChannel) {
     const fast = c.label === 'realtime';
