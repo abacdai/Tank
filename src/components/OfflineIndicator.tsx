@@ -30,7 +30,7 @@ export function OfflineIndicator() {
   return (
     <div className="pointer-events-none fixed bottom-3 left-3 z-50 flex items-center gap-2 rounded-lg border border-[#D97706]/30 bg-[#FEF3C7] px-3 py-1.5 text-xs font-semibold text-[#92400E] shadow-md">
       <WifiOff className="h-3.5 w-3.5 shrink-0" />
-      <span>Đang offline — Dùng bản đã lưu trong máy</span>
+      <span>Đang offline</span>
     </div>
   );
 }

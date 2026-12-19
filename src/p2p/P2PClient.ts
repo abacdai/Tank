@@ -159,7 +159,7 @@ export class P2PClient {
           this.hooks.refresh();
           return;
         }
-        const reason = `${why} · Hãy đảm bảo 2 máy cùng Wi-Fi/Hotspot (hoặc ESP32 AP không bật cách ly thiết bị).`;
+        const reason = `${why} · Đảm bảo 2 máy chung mạng Wi-Fi/Hotspot.`;
         if (!this.host) return this.close('Mất kết nối chủ phòng. ' + reason);
         this.warning = reason;
         this.sim?.remove(id);

@@ -93,9 +93,7 @@ export function P2PLobby({
       return;
     }
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setLocalError(
-        'Đang offline nên không tra được mã 6 ký tự trên máy chủ. Hãy dán mã MT1… hoặc bấm Quét QR.',
-      );
+      setLocalError('Đang offline — hãy dán mã MT1… hoặc quét QR.');
       return;
     }
     connect(config, code6);
@@ -138,11 +136,6 @@ export function P2PLobby({
 
           {!s ? (
             <>
-              <p className="text-sm text-stone-600">
-                Tự dùng <strong>mã 6 ký tự</strong> khi có mạng máy chủ, và tự chuyển sang{' '}
-                <strong>mã kết nối trực tiếp (MT1/MT2)</strong> khi tắt mạng hoặc dùng Wi-Fi ESP32.
-              </p>
-
               <div className="grid grid-cols-2 gap-3 text-sm font-bold">
                 <label>
                   Điểm thắng
@@ -204,7 +197,7 @@ export function P2PLobby({
                 <input
                   aria-label="Mã phòng hoặc mã mời"
                   className="rounded-xl border border-black/20 bg-white p-3 text-center font-mono text-base font-bold tracking-wide"
-                  placeholder="Mã 6 ký tự hoặc dán MT1…"
+                  placeholder="Mã phòng hoặc MT1…"
                   autoComplete="off"
                   value={joinInput}
                   onChange={(e) => {
@@ -214,9 +207,7 @@ export function P2PLobby({
                   }}
                 />
                 {invalid && (
-                  <small className="text-red-700">
-                    Nhập mã phòng 6 ký tự (không gồm O, I, 0, 1) hoặc dán mã mời MT1… khi offline.
-                  </small>
+                  <small className="text-red-700">Mã phòng không hợp lệ.</small>
                 )}
                 <div className="flex gap-2">
                   <button type="submit" className={dark + ' flex-1'}>
@@ -310,7 +301,7 @@ export function P2PLobby({
                     <div className="flex flex-col gap-3 rounded-xl border border-black/15 bg-white p-4">
                       <div className="flex flex-col gap-2">
                         <p className="text-sm font-bold text-[#1C2026]">
-                          1. Gửi mã mời cho máy bạn
+                          1. Mã mời
                         </p>
                         <textarea
                           readOnly
@@ -353,7 +344,7 @@ export function P2PLobby({
 
                       <div className="flex flex-col gap-2">
                         <p className="text-sm font-bold text-[#1C2026]">
-                          2. Dán mã phản hồi từ máy bạn (MT2…)
+                          2. Mã phản hồi
                         </p>
                         <div className="flex gap-2">
                           <input
@@ -431,7 +422,7 @@ export function P2PLobby({
                   {!s.preparingSignal && s.state !== 'CONNECTED' && s.answerToken && (
                     <div className="flex flex-col gap-2.5 rounded-xl border border-black/15 bg-white p-4">
                       <p className="text-sm font-bold text-[#1C2026]">
-                        Gửi mã phản hồi này cho chủ phòng
+                        Mã phản hồi
                       </p>
                       <textarea
                         readOnly
@@ -468,15 +459,12 @@ export function P2PLobby({
                           />
                         </div>
                       )}
-                      <p className="text-center text-xs text-stone-500">
-                        Chờ chủ phòng xác nhận mã để vào trận…
-                      </p>
                     </div>
                   )}
 
                   {s.state === 'CONNECTED' && (
                     <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center text-sm font-bold text-emerald-800">
-                      Đã kết nối trực tiếp! Chờ chủ phòng bắt đầu trận…
+                      Đã kết nối · Chờ bắt đầu
                     </p>
                   )}
                 </>
