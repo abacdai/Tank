@@ -665,11 +665,6 @@ export default function App() {
     const client = createP2PClient(config);
     client.connect({ name: playerName, avatarId, skinId }, code);
   };
-  const connectOfflineHost = (config: MatchConfig) => {
-    if (session.current) return;
-    const client = createP2PClient(config);
-    void client.startOfflineHost({ name: playerName, avatarId, skinId });
-  };
   const connectOfflineGuest = (offerToken: string) => {
     if (session.current) return;
     const client = createP2PClient({
@@ -1121,7 +1116,6 @@ export default function App() {
           error={p2pError}
           back={returnToTitle}
           connect={connectP2P}
-          connectOfflineHost={connectOfflineHost}
           connectOfflineGuest={connectOfflineGuest}
         />
       )}

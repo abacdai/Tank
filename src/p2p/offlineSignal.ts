@@ -205,10 +205,16 @@ export async function decodeOfflineAnswer(token: string): Promise<OfflineAnswerP
   };
 }
 
+function isLanIpv4Candidate(candidate: string): boolean {
+  return /\s(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\s/.test(
+    candidate,
+  );
+}
+
 export function gatherLocalSdp(
   pc: RTCPeerConnection,
-  maxWaitMs = 2600,
-  afterCandidateMs = 700,
+  maxWaitMs = 950,
+  afterCandidateMs = 200,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     let done = false;
@@ -240,7 +246,10 @@ export function gatherLocalSdp(
         finish();
         return;
       }
-      if (!candidateTimer) {
+      if (isLanIpv4Candidate(ev.candidate.candidate)) {
+        if (candidateTimer) clearTimeout(candidateTimer);
+        candidateTimer = setTimeout(finish, 90);
+      } else if (!candidateTimer) {
         candidateTimer = setTimeout(finish, afterCandidateMs);
       }
     };

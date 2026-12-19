@@ -10,7 +10,6 @@ import {
   Radio,
   Trash2,
   Users,
-  Wifi,
 } from 'lucide-react';
 import type { MatchConfig } from '../shared/gameTypes.ts';
 import { normalize, capacity } from '../p2p/protocol.ts';
@@ -21,7 +20,7 @@ import { QrScannerModal } from './QrScannerModal.tsx';
 
 const label: Record<Phase, string> = {
   DISCONNECTED: 'Chưa kết nối',
-  CONNECTING: 'Đang nối máy chủ LAN…',
+  CONNECTING: 'Đang tạo phòng…',
   IN_LOBBY: 'Chờ người chơi',
   WAITING: 'Chờ chủ phòng duyệt…',
   NEGOTIATING: 'Đang kết nối WebRTC…',
@@ -39,28 +38,24 @@ const red = button + 'bg-[#D93829] text-white hover:bg-[#B91C1C]';
 const dark = button + 'bg-[#1C2026] text-white hover:bg-stone-700';
 const light = button + 'bg-white border border-black/15 hover:bg-stone-100';
 
-type LobbyMode = 'offline' | 'server';
-
 export function P2PLobby({
   session: s,
   error,
   back,
   connect,
-  connectOfflineHost,
   connectOfflineGuest,
 }: {
   session: P2PClient | null;
   error: string;
   back: () => void;
   connect: (config: MatchConfig, code?: string) => void;
-  connectOfflineHost: (config: MatchConfig) => void;
   connectOfflineGuest: (offerToken: string) => void;
 }) {
-  const [mode, setMode] = useState<LobbyMode>('offline');
-  const [code, setCode] = useState('');
-  const [pasteText, setPasteText] = useState('');
+  const [joinInput, setJoinInput] = useState('');
+  const [replyInput, setReplyInput] = useState('');
   const [copiedKey, setCopiedKey] = useState<string>('');
-  const [invalid, validate] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const [invalid, setInvalid] = useState(false);
   const [localError, setLocalError] = useState('');
   const [scanTarget, setScanTarget] = useState<'offer' | 'answer' | null>(null);
   const [config, setConfig] = useState<MatchConfig>({
@@ -81,19 +76,42 @@ export function P2PLobby({
     }
   };
 
+  const handleJoinSubmit = (raw: string) => {
+    const trimmed = raw.trim();
+    const compact = trimmed.replace(/\s+/g, '');
+    setLocalError('');
+    setInvalid(false);
+
+    if (compact.startsWith('MT1')) {
+      connectOfflineGuest(compact);
+      return;
+    }
+
+    const code6 = normalize(trimmed);
+    if (code6.length !== 6) {
+      setInvalid(true);
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setLocalError(
+        'Đang offline nên không tra được mã 6 ký tự trên máy chủ. Hãy dán mã MT1… hoặc bấm Quét QR.',
+      );
+      return;
+    }
+    connect(config, code6);
+  };
+
   const handleHostAnswerSubmit = async (token: string) => {
     if (!s) return;
     setLocalError('');
     try {
       await s.acceptOfflineAnswer(token);
-      setPasteText('');
+      setReplyInput('');
+      setShowQr(false);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Mã phản hồi không hợp lệ.');
     }
   };
-
-  const isServerError =
-    !!error && (error.includes('máy chủ') || error.includes('không phản hồi'));
 
   return (
     <div className="h-full overflow-auto bg-[#F4F1EA] p-4 sm:p-8">
@@ -110,224 +128,115 @@ export function P2PLobby({
           </h1>
 
           {(localError || error || s?.warning) && (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-700" role="alert">
-              <p>{localError || error || s?.warning}</p>
-              {!s && isServerError && mode === 'server' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLocalError('');
-                    setMode('offline');
-                  }}
-                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#D93829] px-3 py-1.5 text-xs font-bold text-white"
-                >
-                  <QrCode size={14} />
-                  Chuyển sang Offline (QR) không cần máy chủ
-                </button>
-              )}
-            </div>
+            <p
+              className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-700"
+              role="alert"
+            >
+              {localError || error || s?.warning}
+            </p>
           )}
 
           {!s ? (
             <>
-              <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-black/10 bg-[#EAE5DA] p-1 text-xs font-bold sm:text-sm">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLocalError('');
-                    setMode('offline');
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 transition-colors ${
-                    mode === 'offline' ? 'bg-white text-[#1C2026] shadow-sm' : 'text-stone-600'
-                  }`}
-                >
-                  <QrCode size={16} className={mode === 'offline' ? 'text-[#D93829]' : ''} />
-                  Offline (QR)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLocalError('');
-                    setMode('server');
-                  }}
-                  className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 transition-colors ${
-                    mode === 'server' ? 'bg-white text-[#1C2026] shadow-sm' : 'text-stone-600'
-                  }`}
-                >
-                  <Wifi size={16} className={mode === 'server' ? 'text-[#2563EB]' : ''} />
-                  Mã 6 ký tự
-                </button>
+              <p className="text-sm text-stone-600">
+                Tự dùng <strong>mã 6 ký tự</strong> khi có mạng máy chủ, và tự chuyển sang{' '}
+                <strong>mã kết nối trực tiếp (MT1/MT2)</strong> khi tắt mạng hoặc dùng Wi-Fi ESP32.
+              </p>
+
+              <div className="grid grid-cols-2 gap-3 text-sm font-bold">
+                <label>
+                  Điểm thắng
+                  <select
+                    className="mt-1 block w-full rounded-lg border border-black/15 bg-white p-3"
+                    value={config.targetScore}
+                    onChange={(e) => setConfig({ ...config, targetScore: +e.target.value })}
+                  >
+                    {[3, 5, 10].map((n) => (
+                      <option key={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Bản đồ
+                  <select
+                    className="mt-1 block w-full rounded-lg border border-black/15 bg-white p-3"
+                    value={config.mazeScale}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        mazeScale: e.target.value as MatchConfig['mazeScale'],
+                      })
+                    }
+                  >
+                    <option value="compact">Nhỏ</option>
+                    <option value="standard">Tiêu chuẩn</option>
+                    <option value="large">Lớn</option>
+                  </select>
+                </label>
               </div>
 
-              {mode === 'offline' ? (
-                <>
-                  <p className="text-sm text-stone-600">
-                    Kết nối trực tiếp WebRTC qua Wi-Fi, Hotspot hoặc <strong>ESP32 AP</strong> mà{' '}
-                    <strong>không cần Internet và không cần máy chủ</strong>.
-                  </p>
-                  <div className="grid grid-cols-2 gap-3 text-sm font-bold">
-                    <label>
-                      Điểm thắng
-                      <select
-                        className="mt-1 block w-full rounded-lg border border-black/15 bg-white p-3"
-                        value={config.targetScore}
-                        onChange={(e) => setConfig({ ...config, targetScore: +e.target.value })}
-                      >
-                        {[3, 5, 10].map((n) => (
-                          <option key={n}>{n}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Bản đồ
-                      <select
-                        className="mt-1 block w-full rounded-lg border border-black/15 bg-white p-3"
-                        value={config.mazeScale}
-                        onChange={(e) =>
-                          setConfig({
-                            ...config,
-                            mazeScale: e.target.value as MatchConfig['mazeScale'],
-                          })
-                        }
-                      >
-                        <option value="compact">Nhỏ</option>
-                        <option value="standard">Tiêu chuẩn</option>
-                        <option value="large">Lớn</option>
-                      </select>
-                    </label>
-                  </div>
+              <button
+                type="button"
+                className={red}
+                onClick={() => {
+                  setLocalError('');
+                  setInvalid(false);
+                  connect(config);
+                }}
+              >
+                <Plus size={18} />
+                Tạo phòng P2P
+              </button>
 
-                  <button
-                    type="button"
-                    className={red}
-                    onClick={() => {
-                      setLocalError('');
-                      connectOfflineHost(config);
-                    }}
-                  >
-                    <Plus size={18} />
-                    Tạo phòng Offline (QR)
+              <div className="flex items-center gap-3 text-xs font-bold text-stone-500">
+                <hr className="flex-1 border-black/15" />
+                HOẶC
+                <hr className="flex-1 border-black/15" />
+              </div>
+
+              <form
+                className="flex flex-col gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleJoinSubmit(joinInput);
+                }}
+              >
+                <input
+                  aria-label="Mã phòng hoặc mã mời"
+                  className="rounded-xl border border-black/20 bg-white p-3 text-center font-mono text-base font-bold tracking-wide"
+                  placeholder="Mã 6 ký tự hoặc dán MT1…"
+                  autoComplete="off"
+                  value={joinInput}
+                  onChange={(e) => {
+                    setInvalid(false);
+                    setLocalError('');
+                    setJoinInput(e.target.value);
+                  }}
+                />
+                {invalid && (
+                  <small className="text-red-700">
+                    Nhập mã phòng 6 ký tự (không gồm O, I, 0, 1) hoặc dán mã mời MT1… khi offline.
+                  </small>
+                )}
+                <div className="flex gap-2">
+                  <button type="submit" className={dark + ' flex-1'}>
+                    <LogIn size={18} />
+                    Vào phòng P2P
                   </button>
-
-                  <div className="flex items-center gap-3 text-xs font-bold text-stone-500">
-                    <hr className="flex-1 border-black/15" />
-                    HOẶC VÀO PHÒNG
-                    <hr className="flex-1 border-black/15" />
-                  </div>
-
                   <button
                     type="button"
-                    className={dark}
+                    aria-label="Quét mã QR"
+                    title="Quét mã QR mời"
                     onClick={() => {
                       setLocalError('');
                       setScanTarget('offer');
                     }}
+                    className={light + ' shrink-0 px-3.5'}
                   >
                     <Camera size={18} />
-                    Quét QR mời từ chủ phòng
                   </button>
-
-                  <details className="rounded-xl border border-black/10 bg-white p-3 text-xs">
-                    <summary className="cursor-pointer font-bold text-stone-700">
-                      Không quét được QR? Dán mã mời (MT1…)
-                    </summary>
-                    <div className="mt-2 flex flex-col gap-2">
-                      <textarea
-                        rows={3}
-                        value={pasteText}
-                        onChange={(e) => setPasteText(e.target.value)}
-                        placeholder="Dán mã bắt đầu bằng MT1..."
-                        className="w-full rounded-lg border border-black/15 p-2 font-mono text-[11px]"
-                      />
-                      <button
-                        type="button"
-                        disabled={!pasteText.trim()}
-                        className={dark + ' py-2 text-sm'}
-                        onClick={() => {
-                          setLocalError('');
-                          connectOfflineGuest(pasteText.trim());
-                        }}
-                      >
-                        <LogIn size={16} />
-                        Vào bằng mã mời
-                      </button>
-                    </div>
-                  </details>
-                </>
-              ) : (
-                <>
-                  <p className="text-sm text-stone-600">
-                    Dùng mã phòng 6 ký tự (cần truy cập được máy chủ tín hiệu LAN/Internet).
-                  </p>
-                  <div className="grid grid-cols-2 gap-3 text-sm font-bold">
-                    <label>
-                      Điểm thắng
-                      <select
-                        className="mt-1 block w-full rounded-lg border border-black/15 bg-white p-3"
-                        value={config.targetScore}
-                        onChange={(e) => setConfig({ ...config, targetScore: +e.target.value })}
-                      >
-                        {[3, 5, 10].map((n) => (
-                          <option key={n}>{n}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Bản đồ
-                      <select
-                        className="mt-1 block w-full rounded-lg border border-black/15 bg-white p-3"
-                        value={config.mazeScale}
-                        onChange={(e) =>
-                          setConfig({
-                            ...config,
-                            mazeScale: e.target.value as MatchConfig['mazeScale'],
-                          })
-                        }
-                      >
-                        <option value="compact">Nhỏ</option>
-                        <option value="standard">Tiêu chuẩn</option>
-                        <option value="large">Lớn</option>
-                      </select>
-                    </label>
-                  </div>
-                  <button className={red} onClick={() => connect(config)}>
-                    <Plus size={18} />
-                    Tạo phòng P2P
-                  </button>
-                  <div className="flex items-center gap-3 text-xs font-bold text-stone-500">
-                    <hr className="flex-1 border-black/15" />
-                    HOẶC
-                    <hr className="flex-1 border-black/15" />
-                  </div>
-                  <form
-                    className="flex flex-col gap-3"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (code.length !== 6) return validate(true);
-                      connect(config, code);
-                    }}
-                  >
-                    <input
-                      aria-label="Mã phòng"
-                      className="rounded-xl border border-black/20 bg-white p-3 text-center font-mono text-xl font-bold tracking-widest"
-                      placeholder="MÃ PHÒNG"
-                      autoComplete="off"
-                      value={code}
-                      onChange={(e) => {
-                        validate(false);
-                        setCode(normalize(e.target.value));
-                      }}
-                    />
-                    {invalid && (
-                      <small className="text-red-700">Nhập 6 ký tự, không gồm O, I, 0, 1.</small>
-                    )}
-                    <button className={dark}>
-                      <LogIn size={18} />
-                      Vào phòng P2P
-                    </button>
-                  </form>
-                </>
-              )}
+                </div>
+              </form>
             </>
           ) : s.offline ? (
             <>
@@ -336,7 +245,7 @@ export function P2PLobby({
                   {label[s.state]}
                 </p>
                 <span className="rounded-md bg-[#EAE5DA] px-2 py-0.5 text-[11px] font-bold text-stone-700">
-                  Offline QR
+                  Trực tiếp Offline
                 </span>
               </div>
 
@@ -363,7 +272,11 @@ export function P2PLobby({
                       <div className="truncate text-sm font-bold">
                         {m.name} {s.id === m.id ? '(Bạn)' : ''}
                       </div>
-                      <small className={m.status === 'ready' ? 'text-emerald-700 font-semibold' : 'text-stone-500'}>
+                      <small
+                        className={
+                          m.status === 'ready' ? 'font-semibold text-emerald-700' : 'text-stone-500'
+                        }
+                      >
                         {!i
                           ? 'Chủ phòng'
                           : m.status === 'ready'
@@ -388,74 +301,88 @@ export function P2PLobby({
               {s.host ? (
                 <>
                   {s.preparingSignal && (
-                    <p className="rounded-xl bg-white p-4 text-center text-sm font-semibold text-stone-600 border border-black/10">
-                      Đang tạo mã QR kết nối nội bộ…
+                    <p className="rounded-xl border border-black/10 bg-white p-3 text-center text-sm font-semibold text-stone-600">
+                      Đang tạo mã mời trực tiếp…
                     </p>
                   )}
 
                   {!s.preparingSignal && s.pendingOfferToken && (
                     <div className="flex flex-col gap-3 rounded-xl border border-black/15 bg-white p-4">
-                      <div className="text-center">
+                      <div className="flex flex-col gap-2">
                         <p className="text-sm font-bold text-[#1C2026]">
-                          Bước 1: Cho máy bạn quét mã QR này
+                          1. Gửi mã mời cho máy bạn
                         </p>
-                        <div className="mt-2.5 flex justify-center">
-                          <QrCodeSvg
-                            value={s.pendingOfferToken}
-                            size={240}
-                            level="L"
-                            className="h-auto w-full max-w-[240px] rounded-lg border border-black/10"
-                          />
+                        <textarea
+                          readOnly
+                          rows={2}
+                          value={s.pendingOfferToken}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="w-full rounded-lg border border-black/15 bg-[#FAF8F4] p-2 font-mono text-[11px] text-stone-700"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void copyText(s.pendingOfferToken, 'offer')}
+                            className={dark + ' flex-1 py-2.5 text-sm'}
+                          >
+                            {copiedKey === 'offer' ? <Check size={16} /> : <Copy size={16} />}
+                            {copiedKey === 'offer' ? 'Đã sao chép' : 'Sao chép mã'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowQr((v) => !v)}
+                            className={light + ' shrink-0 py-2.5 text-sm'}
+                          >
+                            <QrCode size={16} />
+                            {showQr ? 'Ẩn QR' : 'QR'}
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void copyText(s.pendingOfferToken, 'offer')}
-                          className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-black/15 px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-100"
-                        >
-                          {copiedKey === 'offer' ? <Check size={14} /> : <Copy size={14} />}
-                          {copiedKey === 'offer' ? 'Đã chép mã mời' : 'Sao chép mã mời (MT1)'}
-                        </button>
+                        {showQr && (
+                          <div className="mt-1 flex justify-center">
+                            <QrCodeSvg
+                              value={s.pendingOfferToken}
+                              size={232}
+                              level="L"
+                              className="h-auto w-full max-w-[232px] rounded-lg border border-black/10"
+                            />
+                          </div>
+                        )}
                       </div>
 
                       <hr className="border-black/10" />
 
                       <div className="flex flex-col gap-2">
-                        <p className="text-center text-sm font-bold text-[#1C2026]">
-                          Bước 2: Quét mã QR phản hồi từ máy bạn
+                        <p className="text-sm font-bold text-[#1C2026]">
+                          2. Dán mã phản hồi từ máy bạn (MT2…)
                         </p>
+                        <div className="flex gap-2">
+                          <input
+                            value={replyInput}
+                            onChange={(e) => setReplyInput(e.target.value)}
+                            placeholder="Dán mã MT2..."
+                            className="min-w-0 flex-1 rounded-lg border border-black/15 px-3 py-2 font-mono text-xs"
+                          />
+                          <button
+                            type="button"
+                            aria-label="Quét QR phản hồi"
+                            title="Quét QR phản hồi"
+                            onClick={() => {
+                              setLocalError('');
+                              setScanTarget('answer');
+                            }}
+                            className={light + ' shrink-0 px-3 py-2'}
+                          >
+                            <Camera size={17} />
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          className={dark}
-                          onClick={() => {
-                            setLocalError('');
-                            setScanTarget('answer');
-                          }}
+                          disabled={!replyInput.trim()}
+                          className={dark + ' py-2.5 text-sm'}
+                          onClick={() => void handleHostAnswerSubmit(replyInput.trim())}
                         >
-                          <Camera size={18} />
-                          Quét QR phản hồi
+                          Xác nhận kết nối
                         </button>
-                        <details className="text-xs">
-                          <summary className="cursor-pointer font-semibold text-stone-600">
-                            Dán mã phản hồi (MT2…)
-                          </summary>
-                          <div className="mt-2 flex flex-col gap-2">
-                            <textarea
-                              rows={2}
-                              value={pasteText}
-                              onChange={(e) => setPasteText(e.target.value)}
-                              placeholder="Dán mã bắt đầu bằng MT2..."
-                              className="w-full rounded-lg border border-black/15 p-2 font-mono text-[11px]"
-                            />
-                            <button
-                              type="button"
-                              disabled={!pasteText.trim()}
-                              className={light + ' py-2 text-xs'}
-                              onClick={() => void handleHostAnswerSubmit(pasteText.trim())}
-                            >
-                              Xác nhận mã phản hồi
-                            </button>
-                          </div>
-                        </details>
                       </div>
 
                       {s.members.length > 1 && (
@@ -471,45 +398,78 @@ export function P2PLobby({
                   )}
 
                   {!s.preparingSignal && !s.pendingOfferToken && s.members.length < capacity && (
-                    <button type="button" className={light} onClick={() => void s.createOfflineInvite()}>
+                    <button
+                      type="button"
+                      className={light}
+                      onClick={() => {
+                        setShowQr(false);
+                        void s.createOfflineInvite();
+                      }}
+                    >
                       <Plus size={18} />
-                      Mời thêm người chơi (QR)
+                      Mời thêm người chơi
                     </button>
                   )}
 
-                  <button type="button" disabled={!s.canStart} className={red} onClick={() => s.start()}>
+                  <button
+                    type="button"
+                    disabled={!s.canStart}
+                    className={red}
+                    onClick={() => s.start()}
+                  >
                     Bắt đầu trận
                   </button>
                 </>
               ) : (
                 <>
                   {s.preparingSignal && (
-                    <p className="rounded-xl border border-black/10 bg-white p-4 text-center text-sm font-semibold text-stone-600">
-                      Đang tạo mã QR phản hồi…
+                    <p className="rounded-xl border border-black/10 bg-white p-3 text-center text-sm font-semibold text-stone-600">
+                      Đang tạo mã phản hồi…
                     </p>
                   )}
 
                   {!s.preparingSignal && s.state !== 'CONNECTED' && s.answerToken && (
-                    <div className="flex flex-col items-center gap-2 rounded-xl border border-black/15 bg-white p-4 text-center">
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-black/15 bg-white p-4">
                       <p className="text-sm font-bold text-[#1C2026]">
-                        Đưa mã QR này cho chủ phòng quét
+                        Gửi mã phản hồi này cho chủ phòng
                       </p>
-                      <QrCodeSvg
+                      <textarea
+                        readOnly
+                        rows={2}
                         value={s.answerToken}
-                        size={240}
-                        level="L"
-                        className="h-auto w-full max-w-[240px] rounded-lg border border-black/10"
+                        onFocus={(e) => e.currentTarget.select()}
+                        className="w-full rounded-lg border border-black/15 bg-[#FAF8F4] p-2 font-mono text-[11px] text-stone-700"
                       />
-                      <button
-                        type="button"
-                        onClick={() => void copyText(s.answerToken, 'answer')}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-black/15 px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-100"
-                      >
-                        {copiedKey === 'answer' ? <Check size={14} /> : <Copy size={14} />}
-                        {copiedKey === 'answer' ? 'Đã chép mã phản hồi' : 'Sao chép mã phản hồi (MT2)'}
-                      </button>
-                      <p className="text-xs text-stone-500">
-                        Chờ chủ phòng quét mã và hoàn tất kết nối trực tiếp…
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void copyText(s.answerToken, 'answer')}
+                          className={dark + ' flex-1 py-2.5 text-sm'}
+                        >
+                          {copiedKey === 'answer' ? <Check size={16} /> : <Copy size={16} />}
+                          {copiedKey === 'answer' ? 'Đã sao chép' : 'Sao chép mã phản hồi'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowQr((v) => !v)}
+                          className={light + ' shrink-0 py-2.5 text-sm'}
+                        >
+                          <QrCode size={16} />
+                          {showQr ? 'Ẩn QR' : 'QR'}
+                        </button>
+                      </div>
+                      {showQr && (
+                        <div className="mt-1 flex justify-center">
+                          <QrCodeSvg
+                            value={s.answerToken}
+                            size={232}
+                            level="L"
+                            className="h-auto w-full max-w-[232px] rounded-lg border border-black/10"
+                          />
+                        </div>
+                      )}
+                      <p className="text-center text-xs text-stone-500">
+                        Chờ chủ phòng xác nhận mã để vào trận…
                       </p>
                     </div>
                   )}

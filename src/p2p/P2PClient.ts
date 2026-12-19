@@ -308,15 +308,63 @@ export class P2PClient {
   connect(profile: Profile, code?: string) {
     if (this.phase !== 'DISCONNECTED' || this.closed) return;
     if (!window.RTCPeerConnection) return this.close('Trình duyệt không hỗ trợ WebRTC.');
+    if (!code && typeof navigator !== 'undefined' && !navigator.onLine) {
+      void this.startOfflineHost(profile);
+      return;
+    }
     this.phase = 'CONNECTING';
     this.hooks.refresh();
     const url = new URL('/p2p', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = (this.ws = new WebSocket(url.toString()));
-    ws.onopen = () => this.send(code ? { type: 'join', profile, code } : { type: 'create', profile });
-    ws.onclose = () => this.close('Mất kết nối máy chủ LAN. Trận đấu kết thúc.');
+    let fellBack = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearFallback = () => {
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = undefined;
+      }
+    };
+    const fallbackToOffline = () => {
+      if (this.closed || fellBack || code || this.phase !== 'CONNECTING') return;
+      fellBack = true;
+      clearFallback();
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        // Ignore close error on failed socket
+      }
+      if (this.ws === ws) this.ws = undefined;
+      clearInterval(this.timer);
+      this.timer = undefined;
+      this.phase = 'DISCONNECTED';
+      void this.startOfflineHost(profile);
+    };
+    if (!code) {
+      fallbackTimer = setTimeout(fallbackToOffline, 1600);
+    }
+    ws.onopen = () => {
+      if (fellBack) return;
+      this.send(code ? { type: 'join', profile, code } : { type: 'create', profile });
+    };
+    ws.onerror = () => {
+      if (!code && this.phase === 'CONNECTING') fallbackToOffline();
+    };
+    ws.onclose = () => {
+      if (fellBack) return;
+      clearFallback();
+      if (!code && this.phase === 'CONNECTING') {
+        fallbackToOffline();
+        return;
+      }
+      this.close('Mất kết nối máy chủ LAN. Trận đấu kết thúc.');
+    };
     ws.onmessage = (e) => {
-      if (this.closed) return;
+      if (this.closed || fellBack) return;
       try {
         const m: unknown = JSON.parse(e.data);
         if (!notice(m)) throw Error();
@@ -325,9 +373,11 @@ export class P2PClient {
           case 'beat':
             return;
           case 'error':
+            clearFallback();
             return this.close(m.reason);
           case 'room':
             if (this.phase !== 'CONNECTING') throw Error();
+            clearFallback();
             this.id = m.id;
             this.code = m.code;
             this.token = m.token ?? '';
@@ -351,24 +401,11 @@ export class P2PClient {
         }
         this.hooks.refresh();
       } catch {
+        clearFallback();
         this.close('Lỗi giao thức LAN.');
       }
     };
-    this.timer = setInterval(() => {
-      if (this.closed) return;
-      const now = performance.now();
-      if (now - this.last > 11000 || (this.deadline && now > this.deadline))
-        return this.close('Máy chủ hoặc chủ phòng không phản hồi.');
-      if (this.phase === 'PLAYING') this.transmit();
-      if (++this.beat % 20 === 0) {
-        if (ws.readyState === 1) this.send({ type: 'beat' });
-        const count = this.sim?.inputs ?? this.seq;
-        this.rates = `${this.frames} snapshots/s · ${count - this.previousInputs} inputs/s`;
-        this.previousInputs = count;
-        this.frames = 0;
-        this.hooks.refresh();
-      }
-    }, 50);
+    this.startLoop();
   }
   private update(members: Member[]) {
     const me = members.find((m) => m.id === this.id);

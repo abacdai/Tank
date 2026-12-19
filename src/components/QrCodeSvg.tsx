@@ -9,24 +9,23 @@ interface QrCodeSvgProps {
 }
 
 export function QrCodeSvg({ value, size = 148, className = '', level = 'M' }: QrCodeSvgProps) {
-  const modules = useMemo(() => {
+  const { count, path } = useMemo(() => {
     const qr = qrcode(0, level);
     qr.addData(value);
     qr.make();
-    const count = qr.getModuleCount();
-    const cells: Array<{ x: number; y: number }> = [];
-    for (let r = 0; r < count; r += 1) {
-      for (let c = 0; c < count; c += 1) {
+    const moduleCount = qr.getModuleCount();
+    const parts: string[] = [];
+    for (let r = 0; r < moduleCount; r += 1) {
+      for (let c = 0; c < moduleCount; c += 1) {
         if (qr.isDark(r, c)) {
-          cells.push({ x: c, y: r });
+          parts.push(`M${c + 2},${r + 2}h1v1h-1z`);
         }
       }
     }
-    return { count, cells };
-  }, [value]);
+    return { count: moduleCount, path: parts.join('') };
+  }, [value, level]);
 
-  const pad = 2;
-  const viewSize = modules.count + pad * 2;
+  const viewSize = count + 4;
 
   return (
     <svg
@@ -35,19 +34,10 @@ export function QrCodeSvg({ value, size = 148, className = '', level = 'M' }: Qr
       viewBox={`0 0 ${viewSize} ${viewSize}`}
       className={className}
       role="img"
-      aria-label={`Mã QR truy cập ${value}`}
+      aria-label={`Mã QR kết nối`}
     >
       <rect width={viewSize} height={viewSize} fill="#FFFFFF" rx="1" />
-      {modules.cells.map((cell) => (
-        <rect
-          key={`${cell.x}_${cell.y}`}
-          x={cell.x + pad}
-          y={cell.y + pad}
-          width={1}
-          height={1}
-          fill="#1C2026"
-        />
-      ))}
+      <path d={path} fill="#1C2026" />
     </svg>
   );
 }
