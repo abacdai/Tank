@@ -1241,47 +1241,20 @@ function fireWeapon(
     tank.powerUpAmmo -= 1;
     if (tank.powerUpAmmo <= 0) tank.activePowerUp = null;
 
-    const segments: LaserSegment[] = [];
-    let rx = tank.x + Math.cos(tank.angle) * (TANK_RADIUS + 2);
-    let ry = tank.y + Math.sin(tank.angle) * (TANK_RADIUS + 2);
-    const barrelCheck = castRayCombined(tank.x, tank.y, rx, ry, world.maze.walls, polyEdges, 2);
-    if (barrelCheck) {
-      rx = tank.x + (rx - tank.x) * Math.max(0.1, barrelCheck.t - 0.05);
-      ry = tank.y + (ry - tank.y) * Math.max(0.1, barrelCheck.t - 0.05);
-    }
+    const segments = traceLaserSegments(tank, world.maze, polyEdges);
 
-    let dx = Math.cos(tank.angle);
-    let dy = Math.sin(tank.angle);
-    let remainingLen = 960;
-
-    for (let b = 0; b < 5 && remainingLen > 10; b += 1) {
-      const endX = rx + dx * remainingLen;
-      const endY = ry + dy * remainingLen;
-      const hit = castRayCombined(rx, ry, endX, endY, world.maze.walls, polyEdges, 2);
-      const segEndX = hit ? hit.x : endX;
-      const segEndY = hit ? hit.y : endY;
-
-      segments.push({ x1: rx, y1: ry, x2: segEndX, y2: segEndY });
-
+    for (let b = 0; b < segments.length; b += 1) {
+      const seg = segments[b];
       for (const other of world.tanks) {
         if (!other.alive) continue;
         if (b === 0 && other.id === tank.id) continue;
         if (!world.config.friendlyFire && other.id === tank.id) continue;
         if (areAllies(world, tank, other)) continue;
-        const { distSq } = segmentCircleDistanceSq(rx, ry, segEndX, segEndY, other.x, other.y);
+        const { distSq } = segmentCircleDistanceSq(seg.x1, seg.y1, seg.x2, seg.y2, other.x, other.y);
         if (distSq <= (TANK_RADIUS + 2) ** 2) {
           damageTank(world, other, events, tank);
         }
       }
-
-      if (!hit) break;
-      const segLen = Math.hypot(segEndX - rx, segEndY - ry);
-      remainingLen -= segLen;
-      rx = segEndX + hit.nx * 1.5;
-      ry = segEndY + hit.ny * 1.5;
-      const dot = dx * hit.nx + dy * hit.ny;
-      dx -= 2 * dot * hit.nx;
-      dy -= 2 * dot * hit.ny;
     }
 
     events.push({
@@ -1628,7 +1601,7 @@ export function stepWorld(
     for (const tank of world.tanks) {
       if (!tank.alive) continue;
       const dSq = (tank.x - pu.x) ** 2 + (tank.y - pu.y) ** 2;
-      if (dSq <= (TANK_RADIUS + 13) ** 2) {
+      if (dSq <= (TANK_RADIUS + 16) ** 2) {
         if (pu.type === 'SHIELD') {
           tank.hasShield = true;
         } else {
@@ -2034,4 +2007,44 @@ export function stepTankMovement(
       tank.y = clamp(tank.y, TANK_RADIUS + WALL_THICKNESS / 2, maze.height - TANK_RADIUS - WALL_THICKNESS / 2);
     }
   }
+}
+
+export function traceLaserSegments(
+  tank: Pick<TankState, 'x' | 'y' | 'angle'>,
+  maze: MazeData,
+  polyEdges: PolyEdge[] = buildPolygonEdges(maze.polygonBoundary)
+): LaserSegment[] {
+  const segments: LaserSegment[] = [];
+  let rx = tank.x + Math.cos(tank.angle) * (TANK_RADIUS + 2);
+  let ry = tank.y + Math.sin(tank.angle) * (TANK_RADIUS + 2);
+  const barrelCheck = castRayCombined(tank.x, tank.y, rx, ry, maze.walls, polyEdges, 2);
+  if (barrelCheck) {
+    rx = tank.x + (rx - tank.x) * Math.max(0.1, barrelCheck.t - 0.05);
+    ry = tank.y + (ry - tank.y) * Math.max(0.1, barrelCheck.t - 0.05);
+  }
+
+  let dx = Math.cos(tank.angle);
+  let dy = Math.sin(tank.angle);
+  let remainingLen = 960;
+
+  for (let b = 0; b < 5 && remainingLen > 10; b += 1) {
+    const endX = rx + dx * remainingLen;
+    const endY = ry + dy * remainingLen;
+    const hit = castRayCombined(rx, ry, endX, endY, maze.walls, polyEdges, 2);
+    const segEndX = hit ? hit.x : endX;
+    const segEndY = hit ? hit.y : endY;
+
+    segments.push({ x1: rx, y1: ry, x2: segEndX, y2: segEndY });
+
+    if (!hit) break;
+    const segLen = Math.hypot(segEndX - rx, segEndY - ry);
+    remainingLen -= segLen;
+    rx = segEndX + hit.nx * 1.5;
+    ry = segEndY + hit.ny * 1.5;
+    const dot = dx * hit.nx + dy * hit.ny;
+    dx -= 2 * dot * hit.nx;
+    dy -= 2 * dot * hit.ny;
+  }
+
+  return segments;
 }

@@ -1,3 +1,4 @@
+import { signaling } from './src/p2p/rooms.ts';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -26,6 +27,8 @@ import { TANK_COLOR_ORDER, TANK_SKINS } from './src/shared/gameTypes.ts';
 import { createWorld, stepWorld } from './src/shared/tankEngine.ts';
 import type { PlayerSeed } from './src/shared/tankEngine.ts';
 
+const preview = process.env.TANK_PREVIEW === '1';
+if (preview) process.once('disconnect', () => process.exit(0));
 const PORT = Number(process.env.PORT) || 3000;
 // `npm start` chạy `node server.ts --prod` (chạy được cả trên Windows, không cần đặt biến môi trường).
 // Render tự đặt NODE_ENV=production nên cũng nhận ra chế độ production.
@@ -928,7 +931,20 @@ async function startServer(): Promise<void> {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  const p2p = signaling();
+  server.on('upgrade', (req, socket, head) => {
+    const path = req.url?.split('?')[0];
+    const endpoint = path === '/p2p' ? p2p : path === '/ws' ? wss : null;
+    if (!endpoint) { if (IS_PRODUCTION) socket.destroy(); return; }
+    if (endpoint === p2p && req.headers.origin) {
+      const fwdHost = String(req.headers['x-forwarded-host'] ?? '').split(',')[0].trim();
+      const allowedHosts = [req.headers.host, fwdHost].filter(Boolean);
+      const allowedOrigins = allowedHosts.flatMap((h) => [`http://${h}`, `https://${h}`]);
+      if (!allowedOrigins.includes(req.headers.origin)) return socket.destroy();
+    }
+    endpoint.handleUpgrade(req, socket, head, ws => endpoint.emit('connection', ws, req));
+  });
 
   wss.on('connection', (ws) => {
     const rawSocket = (ws as unknown as { _socket?: { setNoDelay?: (noDelay: boolean) => void } })._socket;
@@ -997,9 +1013,10 @@ async function startServer(): Promise<void> {
     console.warn('Không tìm thấy thư mục dist/. Hãy chạy "npm run build" trước khi "npm start".');
   }
 
-  startUdpDiscoveryBeacon();
+  if (!preview) startUdpDiscoveryBeacon();
 
-  server.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, preview ? '127.0.0.1' : '0.0.0.0', () => {
+    if (preview) process.send?.('ready');
     const { urls } = getLocalNetworkInterfaces();
     console.log(`Mr Thank running at http://localhost:${PORT}`);
     if (urls.length > 0) {

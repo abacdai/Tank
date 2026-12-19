@@ -107,7 +107,7 @@ export class P2PClient {
     this.hooks.refresh();
     const url = new URL('/p2p', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = (this.ws = new WebSocket(url));
+    const ws = (this.ws = new WebSocket(url.toString()));
     ws.onopen = () => this.send(code ? { type: 'join', profile, code } : { type: 'create', profile });
     ws.onclose = () => this.close('Mất kết nối máy chủ LAN. Trận đấu kết thúc.');
     ws.onmessage = (e) => {

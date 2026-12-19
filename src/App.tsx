@@ -1,3 +1,6 @@
+import { P2PClient, idle } from './p2p/P2PClient.ts';
+import { P2PBadge, P2PLobby } from './components/P2PLobby.tsx';
+import { Radio } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
@@ -41,8 +44,8 @@ import { TankPredictor } from './net/prediction.ts';
 import { NetImpairmentSimulator, getNetSimConfig } from './net/netSim.ts';
 import { soundFx } from './utils/soundFx.ts';
 
-type ScreenMode = 'TITLE_MENU' | 'HOTSPOT_LOBBY' | 'PLAYING';
-type PlayMode = 'solo' | 'duel2p' | 'lan';
+type ScreenMode = 'P2P' | 'TITLE_MENU' | 'HOTSPOT_LOBBY' | 'PLAYING';
+type PlayMode = 'solo' | 'duel2p' | 'lan' | 'p2p';
 
 const EMPTY_INPUT: ClientInputState = {
   up: false,
@@ -175,9 +178,6 @@ export default function App() {
   skinIdRef.current = skinId;
 
   const [wsConnected, setWsConnected] = useState(false);
-  const [isBrowserOffline, setIsBrowserOffline] = useState(() =>
-    typeof navigator !== 'undefined' ? !navigator.onLine : false
-  );
   const [networkInfo, setNetworkInfo] = useState<NetworkInfoResponse | null>(null);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [peers, setPeers] = useState<LocalDiscoveryPeer[]>([]);
@@ -219,15 +219,9 @@ export default function App() {
     };
     window.addEventListener('resize', updateSize);
     window.addEventListener('orientationchange', updateSize);
-    const handleOnline = () => setIsBrowserOffline(false);
-    const handleOffline = () => setIsBrowserOffline(true);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
     return () => {
       window.removeEventListener('resize', updateSize);
       window.removeEventListener('orientationchange', updateSize);
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
@@ -307,13 +301,6 @@ export default function App() {
       return;
     }
     if (msg.type !== 'input:update' && msg.type !== 'ping') {
-      const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
-      if (offlineNow) {
-        setLobbyError(
-          'Thiết bị đang tắt mạng. Tạo phòng nhiều người cần Wi-Fi/4G (hoặc chung Wi-Fi/Hotspot có máy chạy server Local). Để chơi không cần mạng, hãy quay lại chọn Đấu Với Bot hoặc 2 Người Cùng Máy.'
-        );
-        return;
-      }
       pendingWsQueueRef.current.push(msg);
       if (!ws || ws.readyState === WebSocket.CLOSED) {
         setLobbyError('Chưa kết nối được máy chủ phòng chơi. Vui lòng kiểm tra Wi-Fi / Internet rồi thử lại...');
@@ -623,6 +610,75 @@ export default function App() {
     setScreen('PLAYING');
   }, [playerName, avatarId, skinId]);
 
+  const session = useRef<P2PClient | null>(null);
+  const [p2pError, setP2PError] = useState('');
+  const [, refreshP2P] = useState(0);
+  const resetP2P = () => {
+    predictorRef.current?.reset();
+    snapshotBufferRef.current?.clear();
+    worldRef.current = null;
+    eventQueueRef.current = [];
+    localInputsRef.current = {};
+    keyInputP1Ref.current = {...idle};
+    keyInputP2Ref.current = {...idle};
+    touchInputRef.current = {...idle};
+    seqRef.current = 0;
+    setPaused(false);
+  };
+  const connectP2P = (config: MatchConfig, code?: string) => {
+    if (session.current) return;
+    resetP2P();
+    setP2PError('');
+    const client = new P2PClient({
+      refresh: () => refreshP2P(n => n + 1),
+      sequence: n => { seqRef.current = n; },
+      events: events => { eventQueueRef.current.push(...events); },
+      render: (world, frame) => {
+        if (frame.type === 'map') {
+          snapshotBufferRef.current?.clear();
+          predictorRef.current?.reset();
+          setPlayMode('p2p');
+          setScreen('PLAYING');
+        }
+        worldRef.current = world;
+        if (!client.host) {
+          snapshotBufferRef.current?.push(world, frame.time, performance.now(), frame.ack);
+          predictorRef.current?.reconcile(world, client.id, frame.ack[client.id]);
+        }
+        setHudWorld({...world});
+      },
+      exit: reason => {
+        resetP2P();
+        session.current = null;
+        setHudWorld(null);
+        setP2PError(reason);
+        setScreen('P2P');
+        refreshP2P(n => n + 1);
+      }
+    }, config);
+    session.current = client;
+    client.connect({ name: playerName, avatarId, skinId }, code);
+  };
+  useEffect(() => {
+    const leave = () => session.current?.close();
+    const neutral = () => {
+      if (!session.current) return;
+      keyInputP1Ref.current = {...idle};
+      keyInputP2Ref.current = {...idle};
+      touchInputRef.current = {...idle};
+      localInputsRef.current[session.current.id] = idle;
+      session.current.control(idle);
+    };
+    if (paused) neutral();
+    window.addEventListener('blur', neutral);
+    window.addEventListener('pagehide', leave);
+    return () => {
+      window.removeEventListener('blur', neutral);
+      window.removeEventListener('pagehide', leave);
+    };
+  }, [paused]);
+  useEffect(() => () => session.current?.close(), []);
+
   const syncMergedInputs = useCallback(() => {
     const p1: ClientInputState = {
       up: keyInputP1Ref.current.up || touchInputRef.current.up,
@@ -656,16 +712,24 @@ export default function App() {
         p1,
         p2,
       };
-    } else if (playMode === 'lan') {
+    } else if (playMode === 'lan' || playMode === 'p2p') {
       p1.up = p1.up || keyInputP2Ref.current.up;
       p1.down = p1.down || keyInputP2Ref.current.down;
       p1.left = p1.left || keyInputP2Ref.current.left;
       p1.right = p1.right || keyInputP2Ref.current.right;
       p1.fire = p1.fire || keyInputP2Ref.current.fire;
 
+      if (playMode === 'p2p') {
+        const client = session.current;
+        if (client) {
+          localInputsRef.current[client.id] = p1;
+          client.control(p1);
+        }
+        return;
+      }
       latestLanInputRef.current = p1;
       if (myPlayerIdRef.current) {
-        localInputsRef.current = { [myPlayerIdRef.current]: p1, p1 };
+        localInputsRef.current = { ...localInputsRef.current, [myPlayerIdRef.current]: p1, p1 };
       } else {
         localInputsRef.current = { p1 };
       }
@@ -758,7 +822,7 @@ export default function App() {
         }
       }
 
-      if (screen !== 'PLAYING') return;
+      if (screen !== 'PLAYING' || (paused && session.current)) return;
 
       let changed = false;
       type BooleanInputKey = 'up' | 'down' | 'left' | 'right' | 'fire';
@@ -837,7 +901,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [screen, showWelcome, showSkinShop, startSoloMatch, syncMergedInputs]);
+  }, [screen, paused, showWelcome, showSkinShop, startSoloMatch, syncMergedInputs]);
 
   const handleTouchInputChange = useCallback(
     (next: ClientInputState) => {
@@ -856,6 +920,7 @@ export default function App() {
   );
 
   const returnToTitle = useCallback(() => {
+    session.current?.close();
     if (playMode === 'lan') {
       sendWs({ type: 'room:leave' });
       setCurrentRoom(null);
@@ -890,7 +955,9 @@ export default function App() {
     playMode === 'lan' &&
     (currentRoom?.players.some((p) => p.id === myPlayerId && p.isHost) ?? false);
 
-  const focusTankId = playMode === 'lan' ? myPlayerId : playMode === 'solo' ? 'p1' : null;
+  const p2p = playMode === 'p2p' ? session.current : null;
+  const predict = playMode === 'lan' || (p2p && !p2p.host);
+  const focusTankId = p2p ? p2p.id : playMode === 'lan' ? myPlayerId : playMode === 'solo' ? 'p1' : null;
 
   const activeSkinMeta = TANK_SKINS.find((s) => s.id === skinId) ?? TANK_SKINS[0];
 
@@ -938,6 +1005,13 @@ export default function App() {
                   <span className="font-display text-sm font-bold sm:text-base">
                     Chơi Online / Local (Wi-Fi)
                   </span>
+                </button>
+
+                <button type="button" onClick={() => { setP2PError(''); setScreen('P2P'); }}
+                  className="flex items-center gap-3 rounded-xl bg-[#1C2026] px-4 py-2.5 text-left text-white shadow-sm transition-colors hover:bg-[#353941] sm:px-5 sm:py-3.5">
+                  <Radio className="h-5 w-5 shrink-0" />
+                  <span className="font-display text-sm font-bold sm:text-base">Đấu LAN P2P</span>
+                  <span className="ml-auto rounded-md bg-white/15 px-2 py-1 text-[10px] font-bold tracking-wide">WebRTC</span>
                 </button>
 
                 <div className="flex items-center gap-2">
@@ -1016,6 +1090,7 @@ export default function App() {
         </div>
       )}
 
+      {screen === 'P2P' && <P2PLobby session={session.current} error={p2pError} back={returnToTitle} connect={connectP2P} />}
       {screen === 'HOTSPOT_LOBBY' && (
         <HotspotLobby
           playerName={playerName}
@@ -1024,7 +1099,6 @@ export default function App() {
           rooms={rooms}
           peers={peers}
           wsConnected={wsConnected}
-          isOffline={isBrowserOffline}
           currentRoom={currentRoom}
           myPlayerId={myPlayerId}
           errorMsg={lobbyError}
@@ -1061,16 +1135,16 @@ export default function App() {
         >
           <div className="absolute inset-0">
             <TankCanvas
-              mode={playMode === 'lan' ? 'remote' : 'local'}
+              mode={playMode === 'lan' || playMode === 'p2p' ? 'remote' : 'local'}
               worldRef={worldRef}
               eventQueueRef={eventQueueRef}
               localInputsRef={localInputsRef}
               paused={paused}
               onLocalWorldSync={setHudWorld}
               focusTankId={focusTankId}
-              snapshotBufferRef={playMode === 'lan' ? snapshotBufferRef : undefined}
-              predictorRef={playMode === 'lan' ? predictorRef : undefined}
-              currentSeqRef={playMode === 'lan' ? seqRef : undefined}
+              snapshotBufferRef={predict ? snapshotBufferRef : undefined}
+              predictorRef={predict ? predictorRef : undefined}
+              currentSeqRef={predict ? seqRef : undefined}
               netDebugStatsRef={playMode === 'lan' ? netDebugStatsRef : undefined}
             />
           </div>
@@ -1193,6 +1267,7 @@ export default function App() {
                   · Đích {hudWorld.config.targetScore}
                 </span>
               )}
+              {p2p && <P2PBadge session={p2p} />}
               {playMode === 'lan' && pingMs !== null && (
                 <span
                   className={`rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2 py-1 font-mono-tabular text-[11px] font-bold sm:px-2.5 sm:py-1.5 sm:text-xs ${
@@ -1297,7 +1372,7 @@ export default function App() {
                     <span>Tiếp Tục</span>
                   </button>
 
-                  {playMode !== 'lan' && (
+                  {!p2p && playMode !== 'lan' && (
                     <button
                       type="button"
                       onClick={() =>
@@ -1376,7 +1451,7 @@ export default function App() {
                 </div>
 
                 <div className="mt-6 flex flex-col gap-2.5">
-                  {playMode !== 'lan' ? (
+                  {p2p ? null : playMode !== 'lan' ? (
                     <button
                       type="button"
                       onClick={() =>

@@ -9,7 +9,13 @@ import type {
   TankSkinId,
 } from '../shared/gameTypes.ts';
 import { TANK_PALETTES } from '../shared/gameTypes.ts';
-import { CELL_SIZE, TANK_RADIUS, TANK_SPEED, stepWorld } from '../shared/tankEngine.ts';
+import {
+  CELL_SIZE,
+  TANK_RADIUS,
+  TANK_SPEED,
+  stepWorld,
+  traceLaserSegments,
+} from '../shared/tankEngine.ts';
 import { soundFx } from '../utils/soundFx.ts';
 import {
   drawTankVehicle,
@@ -908,31 +914,91 @@ export function TankCanvas({
         ctx.save();
         ctx.translate(pu.x, pu.y + bob);
 
-        ctx.fillStyle = 'rgba(28, 32, 38, 0.15)';
+        ctx.fillStyle = 'rgba(28, 32, 38, 0.16)';
         ctx.beginPath();
-        ctx.roundRect(-12, -10, 26, 26, 5);
+        ctx.roundRect(-15, -13, 32, 32, 6);
         ctx.fill();
 
         ctx.fillStyle = '#FFFFFF';
         ctx.strokeStyle = meta.color;
-        ctx.lineWidth = 2.1;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.roundRect(-13, -13, 26, 26, 5);
+        ctx.roundRect(-16, -16, 32, 32, 6);
         ctx.fill();
         ctx.stroke();
 
         ctx.fillStyle = 'rgba(28, 32, 38, 0.22)';
-        ctx.fillRect(-10, -10, 2, 2);
-        ctx.fillRect(8, -10, 2, 2);
-        ctx.fillRect(-10, 8, 2, 2);
-        ctx.fillRect(8, 8, 2, 2);
+        ctx.fillRect(-12.5, -12.5, 2.2, 2.2);
+        ctx.fillRect(10.3, -12.5, 2.2, 2.2);
+        ctx.fillRect(-12.5, 10.3, 2.2, 2.2);
+        ctx.fillRect(10.3, 10.3, 2.2, 2.2);
 
+        ctx.save();
+        ctx.scale(1.2, 1.2);
         drawPowerUpCanvasIcon(ctx, pu.type, meta.color);
+        ctx.restore();
         ctx.restore();
       }
 
       if (wallsCacheRef.current) {
         ctx.drawImage(wallsCacheRef.current, 0, 0);
+      }
+
+      // Live bouncing aim sightline for tanks carrying LASER
+      if (mode !== 'attract' && renderWorld.phase === 'PLAYING') {
+        for (let i = 0; i < renderWorld.tanks.length; i += 1) {
+          const tank = renderWorld.tanks[i];
+          if (!tank.alive || tank.activePowerUp !== 'LASER') continue;
+          const shouldShowGuide =
+            mode === 'remote' ? tank.id === focusTankId : !tank.isBot;
+          if (!shouldShowGuide) continue;
+
+          const previewSegs = traceLaserSegments(tank, renderWorld.maze);
+          if (previewSegs.length === 0) continue;
+
+          const guideColor = TANK_PALETTES[tank.color].body;
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          for (let j = 0; j < previewSegs.length; j += 1) {
+            const seg = previewSegs[j];
+            ctx.moveTo(seg.x1, seg.y1);
+            ctx.lineTo(seg.x2, seg.y2);
+          }
+
+          // Soft halo for readability against parchment floor
+          ctx.strokeStyle = guideColor;
+          ctx.globalAlpha = 0.22;
+          ctx.lineWidth = 4.5;
+          ctx.stroke();
+
+          // Animated dashed laser line
+          ctx.setLineDash([8, 6]);
+          ctx.lineDashOffset = -timeSec * 48;
+          ctx.strokeStyle = guideColor;
+          ctx.globalAlpha = 0.85;
+          ctx.lineWidth = 1.9;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Bounce points and final endpoint marker
+          for (let j = 0; j < previewSegs.length; j += 1) {
+            const seg = previewSegs[j];
+            const isEnd = j === previewSegs.length - 1;
+            ctx.globalAlpha = isEnd ? 0.9 : 0.6;
+            ctx.fillStyle = isEnd ? '#FFFFFF' : guideColor;
+            ctx.beginPath();
+            ctx.arc(seg.x2, seg.y2, isEnd ? 3.5 : 2.6, 0, Math.PI * 2);
+            ctx.fill();
+            if (isEnd) {
+              ctx.strokeStyle = guideColor;
+              ctx.lineWidth = 1.6;
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
       }
 
       for (let i = 0; i < lasersRef.current.length; i += 1) {

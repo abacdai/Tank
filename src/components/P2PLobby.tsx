@@ -40,7 +40,7 @@ export function P2PLobby({
     mazeScale: 'standard',
     gameMode: 'classic',
     powerUpsEnabled: true,
-    friendlyFire: false,
+    friendlyFire: true,
   });
   return (
     <div className="h-full overflow-auto bg-[#F4F1EA] p-4 sm:p-8">
