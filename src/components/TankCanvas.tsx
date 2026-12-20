@@ -114,6 +114,7 @@ export function TankCanvas({
   const lasersRef = useRef<LaserTrail[]>([]);
   const calloutsRef = useRef<FloatingCallout[]>([]);
   const lastTreadPosRef = useRef<Record<string, { x: number; y: number }>>({});
+  const lastEngineAngleRef = useRef<{ id: string; angle: number } | null>(null);
   const skinTrailTimerRef = useRef<Record<string, number>>({});
   const shakeRef = useRef<number>(0);
   const hitstopRef = useRef<number>(0);
@@ -589,12 +590,22 @@ export function TankCanvas({
         const engineTank =
           (focusId ? renderWorld.tanks.find((t) => t.id === focusId) : renderWorld.tanks[0]) ?? null;
         if (engineTank && engineTank.alive) {
-          const speedRatio = Math.hypot(engineTank.vx, engineTank.vy) / TANK_SPEED;
-          soundFx.updateEngine(true, speedRatio, engineTank.skinId ?? 'classic');
+          const linearRatio = Math.hypot(engineTank.vx, engineTank.vy) / TANK_SPEED;
+          let turnRatio = 0;
+          const prevEng = lastEngineAngleRef.current;
+          if (prevEng && prevEng.id === engineTank.id && dt > 0.0001) {
+            let delta = Math.abs(engineTank.angle - prevEng.angle) % (Math.PI * 2);
+            if (delta > Math.PI) delta = Math.PI * 2 - delta;
+            turnRatio = Math.min(0.65, (delta / dt) / 3.8);
+          }
+          lastEngineAngleRef.current = { id: engineTank.id, angle: engineTank.angle };
+          soundFx.updateEngine(true, Math.min(1, Math.max(linearRatio, turnRatio)), engineTank.skinId ?? 'classic');
         } else {
+          lastEngineAngleRef.current = null;
           soundFx.updateEngine(false, 0);
         }
       } else {
+        lastEngineAngleRef.current = null;
         soundFx.updateEngine(false, 0);
       }
 

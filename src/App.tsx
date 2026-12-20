@@ -1,5 +1,4 @@
 import { P2PClient, idle } from './p2p/P2PClient.ts';
-import { sharedBleRelay, type BleRoomAdvertisement } from './p2p/bleRelay.ts';
 import { P2PBadge, P2PLobby } from './components/P2PLobby.tsx';
 import { Radio } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -277,12 +276,11 @@ export default function App() {
   useEffect(() => {
     initAttractWorld();
     // Check ?room=XXXX in URL (when scanned from a hotspot QR code)
-    // or ?esp=1 / 192.168.4.1 (opened from the ESP32 offline portal)
+    // or ?auto=1 (jumped from "Vào room có sẵn" to the host server)
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      const isEspPortal =
-        params.get('esp') === '1' || window.location.hostname === '192.168.4.1';
-      if (isEspPortal) {
+      const isAutoJoin = params.get('auto') === '1';
+      if (isAutoJoin) {
         const nextName = params.get('name')?.trim().slice(0, 24);
         const rawAvatar = params.get('avatar');
         const rawSkin = params.get('skin');
@@ -315,7 +313,7 @@ export default function App() {
             powerUpsEnabled: true,
             friendlyFire: true,
           });
-          client.connect({ name: finalName, avatarId: nextAvatar, skinId: nextSkin }, 'ESP32A');
+          client.connect({ name: finalName, avatarId: nextAvatar, skinId: nextSkin }, 'MRTHNK');
         }
         return;
       }
@@ -705,23 +703,7 @@ export default function App() {
   const connectP2P = (config: MatchConfig, code?: string) => {
     if (session.current) return;
     const client = createP2PClient(config);
-    const profile = { name: playerName, avatarId, skinId };
-    if (!code && sharedBleRelay.connected) {
-      client.startBleHost(profile, sharedBleRelay);
-      return;
-    }
-    client.connect(profile, code);
-  };
-  const connectBleGuest = (room: BleRoomAdvertisement) => {
-    if (session.current) return;
-    const client = createP2PClient({
-      targetScore: room.targetScore,
-      mazeScale: room.mazeScale,
-      gameMode: 'classic',
-      powerUpsEnabled: true,
-      friendlyFire: true,
-    });
-    client.joinBleRoom({ name: playerName, avatarId, skinId }, room, sharedBleRelay);
+    client.connect({ name: playerName, avatarId, skinId }, code);
   };
   const connectOfflineGuest = (offerToken: string) => {
     if (session.current) return;
@@ -1174,7 +1156,6 @@ export default function App() {
           error={p2pError}
           back={returnToTitle}
           connect={connectP2P}
-          connectBleGuest={connectBleGuest}
           connectOfflineGuest={connectOfflineGuest}
           playerProfile={{ name: playerName, avatarId, skinId }}
         />

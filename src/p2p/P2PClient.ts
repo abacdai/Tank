@@ -19,7 +19,6 @@ import {
   encodeOfflineSignal,
   gatherLocalSdp,
 } from './offlineSignal.ts';
-import type { BleRelay, BleRoomAdvertisement } from './bleRelay.ts';
 import type { ClientInputState, GameWorldState, GameEvent, MatchConfig } from '../shared/gameTypes.ts';
 export type Phase =
   | 'DISCONNECTED'
@@ -65,20 +64,12 @@ export class P2PClient {
   private previousInputs = 0;
   private lastEvent = -1;
   offline = false;
-  bleMode = false;
-  bleRoomId = '';
   pendingOfferToken = '';
   answerToken = '';
   preparingSignal = false;
   private hostProfile?: Profile;
   private pendingGuestId = '';
   private pendingPeer?: Peer;
-  private bleRelay?: BleRelay;
-  private bleUnsub?: () => void;
-  private bleBeaconTimer?: ReturnType<typeof setInterval>;
-  private bleJoinTimer?: ReturnType<typeof setTimeout>;
-  private blePendingPeers = new Map<string, Peer>();
-  private bleHandlingOffer = false;
   private closed = false;
   private deadline = 0;
   constructor(
@@ -90,9 +81,6 @@ export class P2PClient {
   }
   get connected() {
     return Array.from(this.peers.values()).filter((p) => p.open).length;
-  }
-  get blePending() {
-    return this.blePendingPeers.size;
   }
   get state(): Phase {
     return Array.from(this.peers.values()).some((p) => p.recovering) ? 'RECONNECTING' : this.phase;
@@ -172,11 +160,6 @@ export class P2PClient {
           this.hooks.refresh();
           return;
         }
-        if (this.blePendingPeers.get(id) === peer) {
-          this.blePendingPeers.delete(id);
-          this.hooks.refresh();
-          return;
-        }
         const reason = `${why} · Đảm bảo 2 máy chung mạng Wi-Fi/Hotspot.`;
         if (!this.host) return this.close('Mất kết nối chủ phòng. ' + reason);
         this.warning = reason;
@@ -206,222 +189,6 @@ export class P2PClient {
     this.startLoop();
     this.hooks.refresh();
     await this.createOfflineInvite();
-  }
-  private publishBleRoom(open: boolean) {
-    if (!this.bleRelay || !this.bleMode || !this.host || !this.hostProfile || !this.bleRoomId) return;
-    void this.bleRelay.send({
-      type: 'room',
-      roomId: this.bleRoomId,
-      hostName: this.hostProfile.name,
-      memberCount: this.members.length,
-      maxPlayers: capacity,
-      targetScore: this.config.targetScore,
-      mazeScale: this.config.mazeScale,
-      open: open && this.members.length < capacity,
-    });
-  }
-  private stopBleSignaling(sendClose: boolean) {
-    if (this.bleBeaconTimer) {
-      clearInterval(this.bleBeaconTimer);
-      this.bleBeaconTimer = undefined;
-    }
-    if (this.bleJoinTimer) {
-      clearTimeout(this.bleJoinTimer);
-      this.bleJoinTimer = undefined;
-    }
-    if (this.bleUnsub) {
-      this.bleUnsub();
-      this.bleUnsub = undefined;
-    }
-    for (const p of this.blePendingPeers.values()) p.close();
-    this.blePendingPeers.clear();
-    if (sendClose && this.bleRelay && this.host && this.bleRoomId) {
-      void this.bleRelay.send({ type: 'close', roomId: this.bleRoomId });
-    }
-  }
-  startBleHost(profile: Profile, relay: BleRelay) {
-    if (this.phase !== 'DISCONNECTED' || this.closed) return;
-    if (!window.RTCPeerConnection) return this.close('Trình duyệt không hỗ trợ WebRTC.');
-    if (!relay.connected) return this.close('Chưa kết nối Bluetooth ESP32.');
-    this.offline = true;
-    this.bleMode = true;
-    this.bleRelay = relay;
-    this.bleRoomId = this.makeOfflineId('r');
-    this.id = this.makeOfflineId('h');
-    this.token = 'offline';
-    this.code = 'BLE';
-    this.hostProfile = profile;
-    this.members = [{ ...profile, id: this.id, status: 'ready' }];
-    this.phase = 'IN_LOBBY';
-    this.startLoop();
-
-    this.bleUnsub = relay.onMessage((msg) => {
-      if (this.closed || !this.host || msg.roomId !== this.bleRoomId) return;
-      if (msg.type === 'join') {
-        void this.handleBleJoinRequest(msg.guestId);
-      } else if (msg.type === 'answer') {
-        void this.acceptBleAnswer(msg.guestId, msg.token);
-      }
-    });
-
-    this.publishBleRoom(true);
-    this.bleBeaconTimer = setInterval(() => {
-      if (this.closed || !this.host) return;
-      const open = ['IN_LOBBY', 'WAITING', 'NEGOTIATING', 'CONNECTED'].includes(this.phase);
-      if (open) this.publishBleRoom(true);
-    }, 1500);
-    this.hooks.refresh();
-  }
-  private async handleBleJoinRequest(guestId: string) {
-    if (this.closed || !this.host || !this.hostProfile || !this.bleRelay) return;
-    if (!['IN_LOBBY', 'WAITING', 'NEGOTIATING', 'CONNECTED'].includes(this.phase)) return;
-    if (this.members.some((m) => m.id === guestId)) return;
-    if (this.members.length + this.blePendingPeers.size >= capacity) return;
-
-    this.blePendingPeers.get(guestId)?.close();
-    const peer = this.createOfflinePeer(guestId, true);
-    peer.resetTimeout(30000);
-    this.blePendingPeers.set(guestId, peer);
-    this.warning = '';
-    this.hooks.refresh();
-
-    try {
-      const sdp = await gatherLocalSdp(peer.pc);
-      if (this.closed || this.blePendingPeers.get(guestId) !== peer) {
-        peer.close();
-        return;
-      }
-      const token = await encodeOfflineSignal({
-        kind: 'offer',
-        hostId: this.id,
-        guestId,
-        hostProfile: this.hostProfile,
-        config: this.config,
-        sdp,
-      });
-      await this.bleRelay.send({
-        type: 'offer',
-        roomId: this.bleRoomId,
-        guestId,
-        token,
-      });
-    } catch {
-      peer.close();
-      if (this.blePendingPeers.get(guestId) === peer) {
-        this.blePendingPeers.delete(guestId);
-      }
-      this.hooks.refresh();
-    }
-  }
-  private async acceptBleAnswer(guestId: string, token: string) {
-    if (this.closed || !this.host) return;
-    const peer = this.blePendingPeers.get(guestId);
-    if (!peer) return;
-    try {
-      const answer = await decodeOfflineAnswer(token);
-      if (answer.guestId !== guestId) return;
-      this.blePendingPeers.delete(guestId);
-      peer.resetTimeout(25000);
-      this.peers.set(answer.guestId, peer);
-      this.members = [
-        ...this.members.filter((m) => m.id !== answer.guestId),
-        { ...answer.guestProfile, id: answer.guestId, status: 'accepted' },
-      ];
-      this.status();
-      await peer.apply({ type: 'answer', sdp: answer.sdp });
-      this.publishBleRoom(true);
-      this.hooks.refresh();
-    } catch {
-      peer.close();
-      this.blePendingPeers.delete(guestId);
-      this.hooks.refresh();
-    }
-  }
-  joinBleRoom(profile: Profile, room: BleRoomAdvertisement, relay: BleRelay) {
-    if (this.phase !== 'DISCONNECTED' || this.closed) return;
-    if (!window.RTCPeerConnection) return this.close('Trình duyệt không hỗ trợ WebRTC.');
-    if (!relay.connected) return this.close('Chưa kết nối Bluetooth ESP32.');
-    this.offline = true;
-    this.bleMode = true;
-    this.bleRelay = relay;
-    this.bleRoomId = room.roomId;
-    this.id = this.makeOfflineId('g');
-    this.token = '';
-    this.code = 'BLE';
-    this.config = {
-      ...this.config,
-      targetScore: room.targetScore,
-      mazeScale: room.mazeScale,
-    };
-    this.members = [{ ...profile, id: this.id, status: 'accepted' }];
-    this.phase = 'NEGOTIATING';
-    this.preparingSignal = true;
-    this.startLoop();
-
-    this.bleJoinTimer = setTimeout(() => {
-      if (!this.closed && this.phase === 'NEGOTIATING') {
-        this.close('Chủ phòng không phản hồi qua Bluetooth. Thử vào lại nhé.');
-      }
-    }, 15000);
-
-    this.bleUnsub = relay.onMessage((msg) => {
-      if (this.closed || msg.roomId !== this.bleRoomId) return;
-      if (msg.type === 'close' && this.phase === 'NEGOTIATING') {
-        this.close('Chủ phòng đã đóng hoặc bắt đầu trận.');
-        return;
-      }
-      if (msg.type === 'offer' && msg.guestId === this.id && !this.bleHandlingOffer) {
-        this.bleHandlingOffer = true;
-        void (async () => {
-          try {
-            if (this.bleJoinTimer) {
-              clearTimeout(this.bleJoinTimer);
-              this.bleJoinTimer = undefined;
-            }
-            const offer = await decodeOfflineOffer(msg.token);
-            this.config = offer.config;
-            this.members = [
-              { ...offer.hostProfile, id: offer.hostId, status: 'ready' },
-              { ...profile, id: offer.guestId, status: 'accepted' },
-            ];
-            const peer = this.createOfflinePeer(offer.hostId, false);
-            peer.resetTimeout(25000);
-            this.peers.set(offer.hostId, peer);
-            await peer.apply({ type: 'offer', sdp: offer.sdp });
-            const answerSdp = await gatherLocalSdp(peer.pc);
-            if (this.closed) {
-              peer.close();
-              return;
-            }
-            const answerToken = await encodeOfflineSignal({
-              kind: 'answer',
-              guestId: offer.guestId,
-              guestProfile: profile,
-              sdp: answerSdp,
-            });
-            await relay.send({
-              type: 'answer',
-              roomId: this.bleRoomId,
-              guestId: this.id,
-              token: answerToken,
-            });
-          } catch (err) {
-            this.close(err instanceof Error ? err.message : 'Ghép Bluetooth thất bại.');
-          } finally {
-            this.preparingSignal = false;
-            this.hooks.refresh();
-          }
-        })();
-      }
-    });
-
-    void relay.send({
-      type: 'join',
-      roomId: room.roomId,
-      guestId: this.id,
-      guestName: profile.name,
-    });
-    this.hooks.refresh();
   }
   async createOfflineInvite() {
     if (!this.offline || !this.host || !this.hostProfile || this.closed) return;
@@ -704,7 +471,6 @@ export class P2PClient {
       this.sim?.remove(id);
       this.members = this.members.filter((m) => m.id !== id);
       this.broadcast({ type: 'players', members: this.members });
-      if (this.bleMode && this.host) this.publishBleRoom(true);
       this.status();
       return;
     }
@@ -714,7 +480,6 @@ export class P2PClient {
     if (!this.canStart) return;
     if (this.offline) {
       this.cancelOfflineInvite();
-      if (this.bleMode) this.stopBleSignaling(true);
       this.phase = 'STARTING';
       this.sim = new HostSimulation(
         this.members.filter((m) => m.status === 'ready'),
@@ -806,7 +571,6 @@ export class P2PClient {
     this.pendingPeer?.close();
     this.pendingPeer = undefined;
     this.pendingGuestId = '';
-    this.stopBleSignaling(true);
     this.ws?.close();
     for (const p of this.peers.values()) p.close();
     this.peers.clear();

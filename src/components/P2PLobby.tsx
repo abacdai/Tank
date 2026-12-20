@@ -1,8 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowLeft,
-  Bluetooth,
-  BluetoothConnected,
   Camera,
   Check,
   Copy,
@@ -11,25 +9,38 @@ import {
   Plus,
   QrCode,
   Radio,
+  Settings,
   Trash2,
   Users,
-  X,
 } from 'lucide-react';
 import type { MatchConfig } from '../shared/gameTypes.ts';
 import { normalize, capacity } from '../p2p/protocol.ts';
-import {
-  isWebBluetoothSupported,
-  sharedBleRelay,
-  type BleRoomAdvertisement,
-} from '../p2p/bleRelay.ts';
 import type { P2PClient, Phase } from '../p2p/P2PClient.ts';
 import { PlayerAvatar } from './PlayerAvatar.tsx';
 import { QrCodeSvg } from './QrCodeSvg.tsx';
 import { QrScannerModal } from './QrScannerModal.tsx';
 
+const DEFAULT_HOST_URL = 'http://192.168.43.1:3000/';
+const HOST_URL_STORAGE_KEY = 'mr_thank_host_url';
+const SHARED_ROOM_CODE = 'MRTHNK';
+
+function normalizeHostUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  try {
+    const u = new URL(withScheme);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (!u.hostname) return null;
+    return `${u.origin}/`;
+  } catch {
+    return null;
+  }
+}
+
 const label: Record<Phase, string> = {
   DISCONNECTED: 'Chưa kết nối',
-  CONNECTING: 'Đang tạo phòng…',
+  CONNECTING: 'Đang kết nối…',
   IN_LOBBY: 'Chờ người chơi',
   WAITING: 'Chờ chủ phòng duyệt…',
   NEGOTIATING: 'Đang kết nối WebRTC…',
@@ -52,7 +63,6 @@ export function P2PLobby({
   error,
   back,
   connect,
-  connectBleGuest,
   connectOfflineGuest,
   playerProfile,
 }: {
@@ -60,7 +70,6 @@ export function P2PLobby({
   error: string;
   back: () => void;
   connect: (config: MatchConfig, code?: string) => void;
-  connectBleGuest: (room: BleRoomAdvertisement) => void;
   connectOfflineGuest: (offerToken: string) => void;
   playerProfile?: { name: string; avatarId: string; skinId: string };
 }) {
@@ -68,11 +77,19 @@ export function P2PLobby({
   const [replyInput, setReplyInput] = useState('');
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showQr, setShowQr] = useState(false);
-  const [showManualInBle, setShowManualInBle] = useState(false);
+  const [showHostEditor, setShowHostEditor] = useState(false);
+  const [hostUrl, setHostUrl] = useState(() => {
+    try {
+      const saved = localStorage.getItem(HOST_URL_STORAGE_KEY);
+      return (saved && normalizeHostUrl(saved)) || DEFAULT_HOST_URL;
+    } catch {
+      return DEFAULT_HOST_URL;
+    }
+  });
+  const [hostDraft, setHostDraft] = useState(hostUrl);
   const [invalid, setInvalid] = useState(false);
   const [localError, setLocalError] = useState('');
   const [scanTarget, setScanTarget] = useState<'offer' | 'answer' | null>(null);
-  const [, bumpBle] = useState(0);
   const [config, setConfig] = useState<MatchConfig>({
     targetScore: 5,
     mazeScale: 'standard',
@@ -81,40 +98,33 @@ export function P2PLobby({
     friendlyFire: true,
   });
 
-  useEffect(() => sharedBleRelay.onStateChange(() => bumpBle((n) => n + 1)), []);
-
-  const bleSupported = isWebBluetoothSupported();
-  const bleConnected = sharedBleRelay.connected;
-  const bleConnecting = sharedBleRelay.connecting;
-  const bleRooms = sharedBleRelay.rooms.filter((r) => r.open);
-
-  const isOnEsp32 =
+  const isLocalHostServer =
     typeof location !== 'undefined' &&
-    (location.hostname === '192.168.4.1' || location.search.includes('esp=1'));
+    (location.search.includes('auto=1') ||
+      (location.protocol === 'http:' &&
+        location.hostname !== 'localhost' &&
+        location.hostname !== '127.0.0.1'));
 
-  const espParams = new URLSearchParams({ esp: '1' });
-  if (playerProfile?.name) espParams.set('name', playerProfile.name);
-  if (playerProfile?.avatarId) espParams.set('avatar', playerProfile.avatarId);
-  if (playerProfile?.skinId) espParams.set('skin', playerProfile.skinId);
-  const espRoomUrl = `http://192.168.4.1/?${espParams.toString()}`;
+  const autoParams = new URLSearchParams({ auto: '1' });
+  if (playerProfile?.name) autoParams.set('name', playerProfile.name);
+  if (playerProfile?.avatarId) autoParams.set('avatar', playerProfile.avatarId);
+  if (playerProfile?.skinId) autoParams.set('skin', playerProfile.skinId);
+  const sharedRoomHref = `${hostUrl}?${autoParams.toString()}`;
 
-  const handleToggleBle = async () => {
+  const saveHostUrl = () => {
+    const valid = normalizeHostUrl(hostDraft);
+    if (!valid) {
+      setLocalError('Địa chỉ máy chủ không hợp lệ (ví dụ: 192.168.43.1:3000).');
+      return;
+    }
     setLocalError('');
-    if (bleConnected) {
-      sharedBleRelay.disconnect();
-      return;
-    }
-    if (!bleSupported) {
-      setLocalError('Bluetooth web chỉ hỗ trợ trên Android Chrome / Brave.');
-      return;
-    }
+    setHostUrl(valid);
+    setHostDraft(valid);
+    setShowHostEditor(false);
     try {
-      await sharedBleRelay.connect();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg && !msg.toLowerCase().includes('cancel')) {
-        setLocalError(msg);
-      }
+      localStorage.setItem(HOST_URL_STORAGE_KEY, valid);
+    } catch {
+      // Ignore storage error
     }
   };
 
@@ -189,106 +199,69 @@ export function P2PLobby({
           {!s ? (
             <>
               <div className="flex flex-col gap-2">
-                {!isOnEsp32 && (
-                  <>
-                    {bleConnected ? (
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm font-bold text-emerald-800">
-                        <span className="flex min-w-0 items-center gap-2 truncate">
-                          <BluetoothConnected size={17} className="shrink-0" />
-                          <span className="truncate">{sharedBleRelay.deviceName || 'ESP32'}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleBle()}
-                          aria-label="Ngắt kết nối Bluetooth"
-                          className="rounded-lg p-1 text-emerald-800 hover:bg-emerald-100"
-                        >
-                          <X size={16} />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={bleConnecting}
-                        onClick={() => void handleToggleBle()}
-                        className={
-                          button +
-                          'border border-[#2563EB]/25 bg-[#EFF6FF] py-2.5 text-sm text-[#1D4ED8] hover:bg-[#DBEAFE]'
-                        }
-                      >
-                        <Bluetooth size={17} />
-                        {bleConnecting ? 'Đang nối Bluetooth…' : 'Kết nối ESP32 (Bluetooth)'}
-                      </button>
-                    )}
-
-                    <a
-                      href={espRoomUrl}
+                <div className="flex gap-2">
+                  {isLocalHostServer ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalError('');
+                        connect(config, SHARED_ROOM_CODE);
+                      }}
                       className={
                         button +
-                        'border border-emerald-700/20 bg-emerald-600 py-2.5 text-sm text-white hover:bg-emerald-700'
+                        'flex-1 border border-emerald-700/20 bg-emerald-600 py-3 text-sm text-white hover:bg-emerald-700'
                       }
                     >
-                      <DoorOpen size={17} />
+                      <DoorOpen size={18} />
                       Vào room có sẵn
-                    </a>
-                  </>
-                )}
+                    </button>
+                  ) : (
+                    <>
+                      <a
+                        href={sharedRoomHref}
+                        className={
+                          button +
+                          'flex-1 border border-emerald-700/20 bg-emerald-600 py-3 text-sm text-white hover:bg-emerald-700'
+                        }
+                      >
+                        <DoorOpen size={18} />
+                        Vào room có sẵn
+                      </a>
+                      <button
+                        type="button"
+                        aria-label="Đổi địa chỉ máy chủ"
+                        title="Đổi địa chỉ máy chủ"
+                        onClick={() => {
+                          setHostDraft(hostUrl);
+                          setShowHostEditor((v) => !v);
+                        }}
+                        className={light + ' shrink-0 px-3.5'}
+                      >
+                        <Settings size={18} />
+                      </button>
+                    </>
+                  )}
+                </div>
 
-                {isOnEsp32 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLocalError('');
-                      connect(config, 'ESP32A');
+                {showHostEditor && !isLocalHostServer && (
+                  <form
+                    className="flex gap-2 rounded-xl border border-black/15 bg-white p-2.5"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      saveHostUrl();
                     }}
-                    className={
-                      button +
-                      'border border-emerald-700/20 bg-emerald-600 py-2.5 text-sm text-white hover:bg-emerald-700'
-                    }
                   >
-                    <DoorOpen size={17} />
-                    Vào room có sẵn
-                  </button>
-                )}
-
-                {bleConnected && !isOnEsp32 && (
-                  <div className="flex flex-col gap-2 rounded-xl border border-black/10 bg-white p-3">
-                    <p className="text-xs font-bold text-stone-600">
-                      Phòng Bluetooth ({bleRooms.length})
-                    </p>
-                    {bleRooms.length === 0 ? (
-                      <p className="py-1 text-xs font-medium text-stone-500">
-                        Chưa có phòng nào đang mở.
-                      </p>
-                    ) : (
-                      bleRooms.map((r) => (
-                        <div
-                          key={r.roomId}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-black/10 bg-[#FAF8F4] px-3 py-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-bold text-[#1C2026]">
-                              {r.hostName}
-                            </div>
-                            <div className="text-[11px] font-semibold text-stone-500">
-                              {r.memberCount}/{r.maxPlayers} · Đích {r.targetScore} ·{' '}
-                              {{ compact: 'Nhỏ', standard: 'Tiêu chuẩn', large: 'Lớn' }[r.mazeScale]}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setLocalError('');
-                              connectBleGuest(r);
-                            }}
-                            className="shrink-0 rounded-lg bg-[#1C2026] px-3.5 py-2 text-xs font-bold text-white hover:bg-stone-700"
-                          >
-                            Vào
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
+                    <input
+                      aria-label="Địa chỉ máy host"
+                      value={hostDraft}
+                      onChange={(e) => setHostDraft(e.target.value)}
+                      placeholder="192.168.43.1:3000"
+                      className="min-w-0 flex-1 rounded-lg border border-black/15 px-3 py-2 font-mono text-xs"
+                    />
+                    <button type="submit" className={dark + ' shrink-0 px-3.5 py-2 text-xs'}>
+                      Lưu
+                    </button>
+                  </form>
                 )}
               </div>
 
@@ -330,12 +303,11 @@ export function P2PLobby({
                 onClick={() => {
                   setLocalError('');
                   setInvalid(false);
-                  setShowManualInBle(false);
                   connect(config);
                 }}
               >
                 <Plus size={18} />
-                {bleConnected ? 'Tạo phòng Bluetooth' : 'Tạo phòng P2P'}
+                Tạo phòng P2P
               </button>
 
               <div className="flex items-center gap-3 text-xs font-bold text-stone-500">
@@ -392,9 +364,8 @@ export function P2PLobby({
                 <p className="text-sm font-bold text-emerald-700" role="status">
                   {label[s.state]}
                 </p>
-                <span className="flex items-center gap-1 rounded-md bg-[#EAE5DA] px-2 py-0.5 text-[11px] font-bold text-stone-700">
-                  {s.bleMode && <BluetoothConnected size={12} />}
-                  {s.bleMode ? 'Bluetooth Tự động' : 'Trực tiếp Offline'}
+                <span className="rounded-md bg-[#EAE5DA] px-2 py-0.5 text-[11px] font-bold text-stone-700">
+                  Trực tiếp Offline
                 </span>
               </div>
 
@@ -449,141 +420,114 @@ export function P2PLobby({
 
               {s.host ? (
                 <>
-                  {s.bleMode && (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center text-sm font-semibold text-emerald-800">
-                      {s.blePending > 0
-                        ? `Đang ghép tự động (${s.blePending})…`
-                        : 'Đang mở phòng · Máy khác bấm Vào để chơi'}
+                  {s.preparingSignal && (
+                    <p className="rounded-xl border border-black/10 bg-white p-3 text-center text-sm font-semibold text-stone-600">
+                      Đang tạo mã mời trực tiếp…
+                    </p>
+                  )}
+
+                  {!s.preparingSignal && s.pendingOfferToken && (
+                    <div className="flex flex-col gap-3 rounded-xl border border-black/15 bg-white p-4">
+                      <div className="flex flex-col gap-2">
+                        <p className="text-sm font-bold text-[#1C2026]">
+                          1. Mã mời
+                        </p>
+                        <textarea
+                          readOnly
+                          rows={2}
+                          value={s.pendingOfferToken}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="w-full rounded-lg border border-black/15 bg-[#FAF8F4] p-2 font-mono text-[11px] text-stone-700"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void copyText(s.pendingOfferToken, 'offer')}
+                            className={dark + ' flex-1 py-2.5 text-sm'}
+                          >
+                            {copiedKey === 'offer' ? <Check size={16} /> : <Copy size={16} />}
+                            {copiedKey === 'offer' ? 'Đã sao chép' : 'Sao chép mã'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowQr((v) => !v)}
+                            className={light + ' shrink-0 py-2.5 text-sm'}
+                          >
+                            <QrCode size={16} />
+                            {showQr ? 'Ẩn QR' : 'QR'}
+                          </button>
+                        </div>
+                        {showQr && (
+                          <div className="mt-1 flex justify-center">
+                            <QrCodeSvg
+                              value={s.pendingOfferToken}
+                              size={232}
+                              level="L"
+                              className="h-auto w-full max-w-[232px] rounded-lg border border-black/10"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <hr className="border-black/10" />
+
+                      <div className="flex flex-col gap-2">
+                        <p className="text-sm font-bold text-[#1C2026]">
+                          2. Mã phản hồi
+                        </p>
+                        <div className="flex gap-2">
+                          <input
+                            value={replyInput}
+                            onChange={(e) => setReplyInput(e.target.value)}
+                            placeholder="Dán mã M2..."
+                            className="min-w-0 flex-1 rounded-lg border border-black/15 px-3 py-2 font-mono text-xs"
+                          />
+                          <button
+                            type="button"
+                            aria-label="Quét QR phản hồi"
+                            title="Quét QR phản hồi"
+                            onClick={() => {
+                              setLocalError('');
+                              setScanTarget('answer');
+                            }}
+                            className={light + ' shrink-0 px-3 py-2'}
+                          >
+                            <Camera size={17} />
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!replyInput.trim()}
+                          className={dark + ' py-2.5 text-sm'}
+                          onClick={() => void handleHostAnswerSubmit(replyInput.trim())}
+                        >
+                          Xác nhận kết nối
+                        </button>
+                      </div>
+
+                      {s.members.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => s.cancelOfflineInvite()}
+                          className="text-xs font-semibold text-stone-500 underline"
+                        >
+                          Hủy mã mời đang chờ
+                        </button>
+                      )}
                     </div>
                   )}
 
-                  {(!s.bleMode || showManualInBle) && (
-                    <>
-                      {s.preparingSignal && (
-                        <p className="rounded-xl border border-black/10 bg-white p-3 text-center text-sm font-semibold text-stone-600">
-                          Đang tạo mã mời trực tiếp…
-                        </p>
-                      )}
-
-                      {!s.preparingSignal && s.pendingOfferToken && (
-                        <div className="flex flex-col gap-3 rounded-xl border border-black/15 bg-white p-4">
-                          <div className="flex flex-col gap-2">
-                            <p className="text-sm font-bold text-[#1C2026]">
-                              1. Mã mời
-                            </p>
-                            <textarea
-                              readOnly
-                              rows={2}
-                              value={s.pendingOfferToken}
-                              onFocus={(e) => e.currentTarget.select()}
-                              className="w-full rounded-lg border border-black/15 bg-[#FAF8F4] p-2 font-mono text-[11px] text-stone-700"
-                            />
-                            <div className="flex gap-2">
-                              <button
-                                type="button"
-                                onClick={() => void copyText(s.pendingOfferToken, 'offer')}
-                                className={dark + ' flex-1 py-2.5 text-sm'}
-                              >
-                                {copiedKey === 'offer' ? <Check size={16} /> : <Copy size={16} />}
-                                {copiedKey === 'offer' ? 'Đã sao chép' : 'Sao chép mã'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setShowQr((v) => !v)}
-                                className={light + ' shrink-0 py-2.5 text-sm'}
-                              >
-                                <QrCode size={16} />
-                                {showQr ? 'Ẩn QR' : 'QR'}
-                              </button>
-                            </div>
-                            {showQr && (
-                              <div className="mt-1 flex justify-center">
-                                <QrCodeSvg
-                                  value={s.pendingOfferToken}
-                                  size={232}
-                                  level="L"
-                                  className="h-auto w-full max-w-[232px] rounded-lg border border-black/10"
-                                />
-                              </div>
-                            )}
-                          </div>
-
-                          <hr className="border-black/10" />
-
-                          <div className="flex flex-col gap-2">
-                            <p className="text-sm font-bold text-[#1C2026]">
-                              2. Mã phản hồi
-                            </p>
-                            <div className="flex gap-2">
-                              <input
-                                value={replyInput}
-                                onChange={(e) => setReplyInput(e.target.value)}
-                                placeholder="Dán mã M2..."
-                                className="min-w-0 flex-1 rounded-lg border border-black/15 px-3 py-2 font-mono text-xs"
-                              />
-                              <button
-                                type="button"
-                                aria-label="Quét QR phản hồi"
-                                title="Quét QR phản hồi"
-                                onClick={() => {
-                                  setLocalError('');
-                                  setScanTarget('answer');
-                                }}
-                                className={light + ' shrink-0 px-3 py-2'}
-                              >
-                                <Camera size={17} />
-                              </button>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={!replyInput.trim()}
-                              className={dark + ' py-2.5 text-sm'}
-                              onClick={() => void handleHostAnswerSubmit(replyInput.trim())}
-                            >
-                              Xác nhận kết nối
-                            </button>
-                          </div>
-
-                          {s.members.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => s.cancelOfflineInvite()}
-                              className="text-xs font-semibold text-stone-500 underline"
-                            >
-                              Hủy mã mời đang chờ
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {!s.preparingSignal && !s.pendingOfferToken && s.members.length < capacity && (
-                        <button
-                          type="button"
-                          className={light}
-                          onClick={() => {
-                            setShowQr(false);
-                            void s.createOfflineInvite();
-                          }}
-                        >
-                          <Plus size={18} />
-                          Mời thêm người chơi
-                        </button>
-                      )}
-                    </>
-                  )}
-
-                  {s.bleMode && !showManualInBle && s.members.length < capacity && (
+                  {!s.preparingSignal && !s.pendingOfferToken && s.members.length < capacity && (
                     <button
                       type="button"
+                      className={light}
                       onClick={() => {
-                        setShowManualInBle(true);
-                        if (!s.pendingOfferToken && !s.preparingSignal) {
-                          void s.createOfflineInvite();
-                        }
+                        setShowQr(false);
+                        void s.createOfflineInvite();
                       }}
-                      className="text-xs font-semibold text-stone-500 underline"
                     >
-                      Mời thủ công (M1/M2)
+                      <Plus size={18} />
+                      Mời thêm người chơi
                     </button>
                   )}
 
@@ -598,73 +542,59 @@ export function P2PLobby({
                 </>
               ) : (
                 <>
-                  {s.bleMode ? (
-                    s.state === 'CONNECTED' ? (
-                      <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center text-sm font-bold text-emerald-800">
-                        Đã kết nối · Chờ bắt đầu
-                      </p>
-                    ) : (
-                      <p className="rounded-xl border border-black/10 bg-white p-3 text-center text-sm font-semibold text-stone-600">
-                        Đang tự kết nối với chủ phòng…
-                      </p>
-                    )
-                  ) : (
-                    <>
-                      {s.preparingSignal && (
-                        <p className="rounded-xl border border-black/10 bg-white p-3 text-center text-sm font-semibold text-stone-600">
-                          Đang tạo mã phản hồi…
-                        </p>
-                      )}
+                  {s.preparingSignal && (
+                    <p className="rounded-xl border border-black/10 bg-white p-3 text-center text-sm font-semibold text-stone-600">
+                      Đang tạo mã phản hồi…
+                    </p>
+                  )}
 
-                      {!s.preparingSignal && s.state !== 'CONNECTED' && s.answerToken && (
-                        <div className="flex flex-col gap-2.5 rounded-xl border border-black/15 bg-white p-4">
-                          <p className="text-sm font-bold text-[#1C2026]">
-                            Mã phản hồi
-                          </p>
-                          <textarea
-                            readOnly
-                            rows={2}
+                  {!s.preparingSignal && s.state !== 'CONNECTED' && s.answerToken && (
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-black/15 bg-white p-4">
+                      <p className="text-sm font-bold text-[#1C2026]">
+                        Mã phản hồi
+                      </p>
+                      <textarea
+                        readOnly
+                        rows={2}
+                        value={s.answerToken}
+                        onFocus={(e) => e.currentTarget.select()}
+                        className="w-full rounded-lg border border-black/15 bg-[#FAF8F4] p-2 font-mono text-[11px] text-stone-700"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void copyText(s.answerToken, 'answer')}
+                          className={dark + ' flex-1 py-2.5 text-sm'}
+                        >
+                          {copiedKey === 'answer' ? <Check size={16} /> : <Copy size={16} />}
+                          {copiedKey === 'answer' ? 'Đã sao chép' : 'Sao chép mã phản hồi'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowQr((v) => !v)}
+                          className={light + ' shrink-0 py-2.5 text-sm'}
+                        >
+                          <QrCode size={16} />
+                          {showQr ? 'Ẩn QR' : 'QR'}
+                        </button>
+                      </div>
+                      {showQr && (
+                        <div className="mt-1 flex justify-center">
+                          <QrCodeSvg
                             value={s.answerToken}
-                            onFocus={(e) => e.currentTarget.select()}
-                            className="w-full rounded-lg border border-black/15 bg-[#FAF8F4] p-2 font-mono text-[11px] text-stone-700"
+                            size={232}
+                            level="L"
+                            className="h-auto w-full max-w-[232px] rounded-lg border border-black/10"
                           />
-                          <div className="flex gap-2">
-                            <button
-                              type="button"
-                              onClick={() => void copyText(s.answerToken, 'answer')}
-                              className={dark + ' flex-1 py-2.5 text-sm'}
-                            >
-                              {copiedKey === 'answer' ? <Check size={16} /> : <Copy size={16} />}
-                              {copiedKey === 'answer' ? 'Đã sao chép' : 'Sao chép mã phản hồi'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setShowQr((v) => !v)}
-                              className={light + ' shrink-0 py-2.5 text-sm'}
-                            >
-                              <QrCode size={16} />
-                              {showQr ? 'Ẩn QR' : 'QR'}
-                            </button>
-                          </div>
-                          {showQr && (
-                            <div className="mt-1 flex justify-center">
-                              <QrCodeSvg
-                                value={s.answerToken}
-                                size={232}
-                                level="L"
-                                className="h-auto w-full max-w-[232px] rounded-lg border border-black/10"
-                              />
-                            </div>
-                          )}
                         </div>
                       )}
+                    </div>
+                  )}
 
-                      {s.state === 'CONNECTED' && (
-                        <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center text-sm font-bold text-emerald-800">
-                          Đã kết nối · Chờ bắt đầu
-                        </p>
-                      )}
-                    </>
+                  {s.state === 'CONNECTED' && (
+                    <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-center text-sm font-bold text-emerald-800">
+                      Đã kết nối · Chờ bắt đầu
+                    </p>
                   )}
                 </>
               )}

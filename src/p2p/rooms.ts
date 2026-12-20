@@ -79,14 +79,17 @@ export function signaling() {
           const times = (attempts.get(ip) || []).filter((t) => now - t < 60000);
           if (room || times.length >= 30) return reject(ws, 'Vui lòng thử lại sau.');
           attempts.set(ip, [...times, now]);
-          const host = m.type === 'create';
+          const SHARED_ROOM = 'MRTHNK';
+          const isSharedJoin = m.type === 'join' && m.code === SHARED_ROOM;
+          const existingShared = isSharedJoin ? rooms.get(SHARED_ROOM) : undefined;
+          const host = m.type === 'create' || (isSharedJoin && !existingShared);
           const seat: Seat = {
             ws,
             at: now,
-            member: { ...m.profile, id, status: host ? 'ready' : 'pending' },
+            member: { ...m.profile, id, status: host ? 'ready' : isSharedJoin ? 'accepted' : 'pending' },
           };
           if (host) {
-            const code = uniqueCode(rooms);
+            const code = isSharedJoin ? SHARED_ROOM : uniqueCode(rooms);
             room = {
               code,
               host: seat,
