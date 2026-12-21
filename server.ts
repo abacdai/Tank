@@ -223,6 +223,7 @@ function toRoomSummary(room: ServerRoom): RoomSummary {
     phase: room.world.phase,
     targetScore: room.config.targetScore,
     mazeScale: room.config.mazeScale,
+    mapTheme: room.config.mapTheme ?? 'random',
     players: room.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -388,6 +389,17 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
         ? msg.config.mazeScale
         : 'standard',
       gameMode,
+      mapTheme: [
+        'random',
+        'classic',
+        'desert',
+        'swamp',
+        'ice',
+        'factory',
+        'cyberpunk',
+      ].includes(msg.config?.mapTheme ?? '')
+        ? msg.config.mapTheme
+        : 'random',
     };
 
     const roomId = `room_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -647,6 +659,17 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
         ? msg.config.mazeScale
         : room.config.mazeScale,
       gameMode: msg.config?.gameMode ? sanitizeGameMode(msg.config.gameMode) : room.config.gameMode,
+      mapTheme: [
+        'random',
+        'classic',
+        'desert',
+        'swamp',
+        'ice',
+        'factory',
+        'cyberpunk',
+      ].includes(msg.config?.mapTheme ?? '')
+        ? msg.config.mapTheme
+        : room.config.mapTheme ?? 'random',
     };
     room.world = createInitialWaitingWorld(room.players, room.config);
     broadcastRoomUpdate(room);

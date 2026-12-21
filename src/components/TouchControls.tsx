@@ -5,13 +5,15 @@ import type { ClientInputState } from '../shared/gameTypes.ts';
 interface TouchControlsProps {
   onInputChange: (next: ClientInputState) => void;
   onP2InputChange?: (next: ClientInputState) => void;
+  onP3InputChange?: (next: ClientInputState) => void;
+  onP4InputChange?: (next: ClientInputState) => void;
   dualPlayer?: boolean;
+  playerCount?: number;
   rotatedLandscape?: boolean;
 }
 
 interface JoystickPadProps {
   accentHex: string;
-  compact?: boolean;
   rotatedLandscape: boolean;
   ariaLabel: string;
   onChange: (joyX: number, joyY: number) => void;
@@ -19,7 +21,6 @@ interface JoystickPadProps {
 
 function JoystickPad({
   accentHex,
-  compact = false,
   rotatedLandscape,
   ariaLabel,
   onChange,
@@ -29,7 +30,7 @@ function JoystickPad({
   const ringRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const maxRadius = compact ? 36 : 46;
+  const maxRadius = 46;
 
   const paintVisual = useCallback(
     (dx: number, dy: number, active: boolean) => {
@@ -102,7 +103,7 @@ function JoystickPad({
         const rect = el.getBoundingClientRect();
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + rect.height / 2;
-        const maxShift = compact ? 18 : 24;
+        const maxShift = 24;
         const shiftX = Math.max(-maxShift, Math.min(maxShift, e.clientX - cx));
         const shiftY = Math.max(-maxShift, Math.min(maxShift, e.clientY - cy));
 
@@ -136,15 +137,11 @@ function JoystickPad({
           resetStick();
         }
       }}
-      className={`pointer-events-auto relative flex cursor-grab items-center justify-center select-none touch-none active:cursor-grabbing ${
-        compact ? 'h-32 w-32 sm:h-36 sm:w-36' : 'h-40 w-40 sm:h-44 sm:w-44'
-      }`}
+      className="pointer-events-auto relative flex h-40 w-40 cursor-grab items-center justify-center select-none touch-none active:cursor-grabbing sm:h-44 sm:w-44"
     >
       <div
         ref={ringRef}
-        className={`pointer-events-none relative flex items-center justify-center rounded-full border-2 border-[#1C2026]/25 bg-[#FAF8F4]/36 shadow-sm backdrop-blur-[1px] transition-colors ${
-          compact ? 'h-24 w-24 sm:h-28 sm:w-28' : 'h-30 w-30 sm:h-34 sm:w-34'
-        }`}
+        className="pointer-events-none relative flex h-30 w-30 items-center justify-center rounded-full border-2 border-[#1C2026]/25 bg-[#FAF8F4]/36 shadow-sm backdrop-blur-[1px] transition-colors sm:h-34 sm:w-34"
       >
         <div className="pointer-events-none absolute inset-3 rounded-full border border-dashed border-[#1C2026]/18" />
         <div className="pointer-events-none absolute h-px w-full bg-[#1C2026]/12" />
@@ -156,9 +153,7 @@ function JoystickPad({
             backgroundColor: 'rgba(28, 32, 38, 0.78)',
             borderColor: 'rgba(255, 255, 255, 0.65)',
           }}
-          className={`pointer-events-none flex items-center justify-center rounded-full border-2 shadow-md ${
-            compact ? 'h-10 w-10 sm:h-11 sm:w-11' : 'h-12 w-12 sm:h-13 sm:w-13'
-          }`}
+          className="pointer-events-none flex h-12 w-12 items-center justify-center rounded-full border-2 shadow-md sm:h-13 sm:w-13"
         >
           <div className="h-3 w-3 rounded-full bg-white/85" />
         </div>
@@ -169,12 +164,11 @@ function JoystickPad({
 
 interface FireButtonProps {
   bgClass: string;
-  compact?: boolean;
   label: string;
   onChange: (firing: boolean) => void;
 }
 
-function FireButton({ bgClass, compact = false, label, onChange }: FireButtonProps) {
+function FireButton({ bgClass, label, onChange }: FireButtonProps) {
   const pointerIdRef = useRef<number | null>(null);
   const btnRef = useRef<HTMLDivElement | null>(null);
 
@@ -232,16 +226,14 @@ function FireButton({ bgClass, compact = false, label, onChange }: FireButtonPro
           resetFire();
         }
       }}
-      className="pointer-events-auto p-3 select-none touch-none"
+      className="pointer-events-auto p-1.5 select-none touch-none sm:p-2"
     >
       <div
         ref={btnRef}
         style={{ opacity: 0.82 }}
-        className={`pointer-events-none flex flex-col items-center justify-center gap-0.5 rounded-full border-2 text-white shadow-lg transition-transform ${bgClass} ${
-          compact ? 'h-16 w-16 sm:h-18 sm:w-18' : 'h-20 w-20 sm:h-22 sm:w-22'
-        }`}
+        className={`pointer-events-none flex h-20 w-20 flex-col items-center justify-center gap-0.5 rounded-full border-2 text-white shadow-lg transition-transform sm:h-22 sm:w-22 ${bgClass}`}
       >
-        <Crosshair className={compact ? 'h-5 w-5 sm:h-6 sm:w-6' : 'h-7 w-7'} />
+        <Crosshair className="h-7 w-7" />
         <span className="font-display text-[10px] font-bold tracking-wide">{label}</span>
       </div>
     </button>
@@ -261,11 +253,17 @@ const DEFAULT_STATE: ClientInputState = {
 export function TouchControls({
   onInputChange,
   onP2InputChange,
+  onP3InputChange,
+  onP4InputChange,
   dualPlayer = false,
+  playerCount,
   rotatedLandscape = false,
 }: TouchControlsProps) {
+  const effectivePlayers = playerCount ?? (dualPlayer ? 2 : 1);
   const p1StateRef = useRef<ClientInputState>({ ...DEFAULT_STATE });
   const p2StateRef = useRef<ClientInputState>({ ...DEFAULT_STATE });
+  const p3StateRef = useRef<ClientInputState>({ ...DEFAULT_STATE });
+  const p4StateRef = useRef<ClientInputState>({ ...DEFAULT_STATE });
 
   const emitP1Joy = useCallback(
     (joyX: number, joyY: number) => {
@@ -301,21 +299,133 @@ export function TouchControls({
     [onP2InputChange]
   );
 
-  if (dualPlayer) {
+  const emitP3Joy = useCallback(
+    (joyX: number, joyY: number) => {
+      if (!onP3InputChange) return;
+      p3StateRef.current = { ...p3StateRef.current, joyX, joyY };
+      onP3InputChange(p3StateRef.current);
+    },
+    [onP3InputChange]
+  );
+
+  const emitP3Fire = useCallback(
+    (fire: boolean) => {
+      if (!onP3InputChange) return;
+      p3StateRef.current = { ...p3StateRef.current, fire };
+      onP3InputChange(p3StateRef.current);
+    },
+    [onP3InputChange]
+  );
+
+  const emitP4Joy = useCallback(
+    (joyX: number, joyY: number) => {
+      if (!onP4InputChange) return;
+      p4StateRef.current = { ...p4StateRef.current, joyX, joyY };
+      onP4InputChange(p4StateRef.current);
+    },
+    [onP4InputChange]
+  );
+
+  const emitP4Fire = useCallback(
+    (fire: boolean) => {
+      if (!onP4InputChange) return;
+      p4StateRef.current = { ...p4StateRef.current, fire };
+      onP4InputChange(p4StateRef.current);
+    },
+    [onP4InputChange]
+  );
+
+  if (effectivePlayers >= 3) {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between px-1 pb-1 sm:px-2.5 sm:pb-2.5">
+      <>
+        {/* Top corners: full-size P3 (top-left) and optional P4 (top-right) */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-start justify-between px-1 pt-1 sm:px-3 sm:pt-2">
+          <div className="flex items-start">
+            <JoystickPad
+              accentHex="#059669"
+              rotatedLandscape={rotatedLandscape}
+              ariaLabel="Joystick Người chơi 3"
+              onChange={emitP3Joy}
+            />
+            <div className="-ml-1 mt-3 sm:ml-0 sm:mt-4">
+              <FireButton
+                bgClass="border-[#065F46] bg-[#059669]/90"
+                label="BẮN 3"
+                onChange={emitP3Fire}
+              />
+            </div>
+          </div>
+
+          {effectivePlayers >= 4 && (
+            <div className="flex items-start">
+              <div className="-mr-1 mt-3 sm:mr-0 sm:mt-4">
+                <FireButton
+                  bgClass="border-[#92400E] bg-[#D97706]/90"
+                  label="BẮN 4"
+                  onChange={emitP4Fire}
+                />
+              </div>
+              <JoystickPad
+                accentHex="#D97706"
+                rotatedLandscape={rotatedLandscape}
+                ariaLabel="Joystick Người chơi 4"
+                onChange={emitP4Joy}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Bottom corners: full-size P1 (bottom-left) and P2 (bottom-right) */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between px-1 pb-1 sm:px-3 sm:pb-2">
+          <div className="flex items-end">
+            <JoystickPad
+              accentHex="#D93829"
+              rotatedLandscape={rotatedLandscape}
+              ariaLabel="Joystick Người chơi 1"
+              onChange={emitP1Joy}
+            />
+            <div className="-ml-1 mb-3 sm:ml-0 sm:mb-4">
+              <FireButton
+                bgClass="border-[#991B1B] bg-[#D93829]/90"
+                label="BẮN 1"
+                onChange={emitP1Fire}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-end">
+            <div className="-mr-1 mb-3 sm:mr-0 sm:mb-4">
+              <FireButton
+                bgClass="border-[#1E3A8A] bg-[#2563EB]/90"
+                label="BẮN 2"
+                onChange={emitP2Fire}
+              />
+            </div>
+            <JoystickPad
+              accentHex="#2563EB"
+              rotatedLandscape={rotatedLandscape}
+              ariaLabel="Joystick Người chơi 2"
+              onChange={emitP2Joy}
+            />
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  if (effectivePlayers === 2) {
+    return (
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between px-1 pb-1 sm:px-3 sm:pb-2.5">
         <div className="flex items-end">
           <JoystickPad
             accentHex="#D93829"
-            compact
             rotatedLandscape={rotatedLandscape}
             ariaLabel="Joystick Người chơi 1"
             onChange={emitP1Joy}
           />
-          <div className="mb-10 -ml-1 sm:mb-12 sm:ml-0">
+          <div className="-ml-1 mb-3 sm:ml-0 sm:mb-4">
             <FireButton
               bgClass="border-[#991B1B] bg-[#D93829]/90"
-              compact
               label="BẮN 1"
               onChange={emitP1Fire}
             />
@@ -323,17 +433,15 @@ export function TouchControls({
         </div>
 
         <div className="flex items-end">
-          <div className="mb-10 -mr-1 sm:mb-12 sm:mr-0">
+          <div className="-mr-1 mb-3 sm:mr-0 sm:mb-4">
             <FireButton
               bgClass="border-[#1E3A8A] bg-[#2563EB]/90"
-              compact
               label="BẮN 2"
               onChange={emitP2Fire}
             />
           </div>
           <JoystickPad
             accentHex="#2563EB"
-            compact
             rotatedLandscape={rotatedLandscape}
             ariaLabel="Joystick Người chơi 2"
             onChange={emitP2Joy}

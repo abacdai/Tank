@@ -8,11 +8,14 @@ import type {
   MatchConfig,
   MazeData,
   MazePoint,
+  MazeThemeId,
   PowerUpItem,
   PowerUpType,
   TankColorId,
   TankState,
   TeamId,
+  TerrainZone,
+  TerrainZoneKind,
   WallRect,
 } from './gameTypes.ts';
 import { TANK_COLOR_ORDER } from './gameTypes.ts';
@@ -541,16 +544,320 @@ function getSpawnPoints(
   return chosen;
 }
 
-function buildArenaMaze(config: MatchConfig, playerCount: number): MazeData {
+export const THRONE_DAIS_W = 112;
+export const THRONE_DAIS_H = 96;
+
+function rollMazeTheme(): MazeThemeId {
+  // 85% classic, 3.0% for each of the 5 special biomes (15% total)
+  const r = Math.random();
+  if (r < 0.85) return 'classic';
+  const idx = Math.floor(((r - 0.85) / 0.15) * 5);
+  const specials: MazeThemeId[] = ['desert', 'swamp', 'ice', 'factory', 'cyberpunk'];
+  return specials[Math.min(specials.length - 1, Math.max(0, idx))];
+}
+
+function hashZoneSeed(x: number, y: number, salt = 0): number {
+  const n = Math.sin(x * 12.9898 + y * 78.233 + salt * 43.123) * 43758.5453;
+  return n - Math.floor(n);
+}
+
+export interface OrganicPoint {
+  x: number;
+  y: number;
+}
+
+export function getOrganicZonePoints(zone: TerrainZone, segments = 22): OrganicPoint[] {
+  const zr = zone.radius ?? Math.min(zone.w, zone.h) * 0.5;
+  const isSand = zone.kind === 'sand';
+  const seed = hashZoneSeed(zone.x, zone.y, isSand ? 1 : 2);
+  const rot = seed * Math.PI * 2;
+  const cosR = Math.cos(rot);
+  const sinR = Math.sin(rot);
+
+  const scaleX = isSand ? 1.42 : 1.18;
+  const scaleY = isSand ? 0.66 : 0.86;
+
+  const p1 = hashZoneSeed(zone.x, zone.y, 11) * Math.PI * 2;
+  const p2 = hashZoneSeed(zone.x, zone.y, 17) * Math.PI * 2;
+  const p3 = hashZoneSeed(zone.x, zone.y, 23) * Math.PI * 2;
+
+  const pts: OrganicPoint[] = [];
+  for (let i = 0; i < segments; i += 1) {
+    const a = (i / segments) * Math.PI * 2;
+    const wobble = isSand
+      ? 1 +
+        0.18 * Math.sin(a * 2 + p1) +
+        0.14 * Math.sin(a * 3 + p2) +
+        0.09 * Math.cos(a * 5 + p3)
+      : 1 +
+        0.16 * Math.sin(a * 3 + p1) +
+        0.13 * Math.cos(a * 4 + p2) +
+        0.08 * Math.sin(a * 6 + p3);
+    const lx = Math.cos(a) * zr * scaleX * wobble;
+    const ly = Math.sin(a) * zr * scaleY * wobble;
+    pts.push({
+      x: lx * cosR - ly * sinR,
+      y: lx * sinR + ly * cosR,
+    });
+  }
+  return pts;
+}
+
+function isPointInPolygonLocal(px: number, py: number, pts: OrganicPoint[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+    const xi = pts[i].x;
+    const yi = pts[i].y;
+    const xj = pts[j].x;
+    const yj = pts[j].y;
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function generateTerrainZones(
+  maze: MazeData,
+  kind: TerrainZoneKind,
+  count: number,
+  radiusMin: number,
+  radiusMax: number,
+  polyEdges: PolyEdge[]
+): TerrainZone[] {
+  const zones: TerrainZone[] = [];
+  const cs = maze.cellSize;
+  const isOrganic = kind === 'sand' || kind === 'water';
+
+  // Stratified sector grid placement for desert quicksand so drifts spread evenly across the whole map
+  if (kind === 'sand') {
+    const sectorCols = maze.cols >= 12 ? 4 : 3;
+    const sectorRows = 2;
+    const sectors: Array<{ sc: number; sr: number }> = [];
+    for (let sr = 0; sr < sectorRows; sr += 1) {
+      for (let sc = 0; sc < sectorCols; sc += 1) {
+        sectors.push({ sc, sr });
+      }
+    }
+    // Fisher-Yates shuffle so partial counts pick random balanced sectors
+    for (let i = sectors.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = sectors[i];
+      sectors[i] = sectors[j];
+      sectors[j] = tmp;
+    }
+
+    const minSpacing = Math.min(maze.width, maze.height) * 0.24;
+    for (const s of sectors) {
+      if (zones.length >= count) break;
+      const cMin = Math.floor((s.sc * maze.cols) / sectorCols);
+      const cMax = Math.max(cMin, Math.floor(((s.sc + 1) * maze.cols) / sectorCols) - 1);
+      const rMin = Math.floor((s.sr * maze.rows) / sectorRows);
+      const rMax = Math.max(rMin, Math.floor(((s.sr + 1) * maze.rows) / sectorRows) - 1);
+
+      for (let attempt = 0; attempt < 18; attempt += 1) {
+        const c = cMin + Math.floor(Math.random() * (cMax - cMin + 1));
+        const r = rMin + Math.floor(Math.random() * (rMax - rMin + 1));
+        const isCorner = (c === 0 || c === maze.cols - 1) && (r === 0 || r === maze.rows - 1);
+        if (isCorner) continue;
+
+        const radius = Math.round(radiusMin + Math.random() * (radiusMax - radiusMin));
+        const rawCx = (c + 0.5) * cs + (Math.random() - 0.5) * cs * 0.35;
+        const rawCy = (r + 0.5) * cs + (Math.random() - 0.5) * cs * 0.35;
+        const cx = clamp(rawCx, radius * 1.15, maze.width - radius * 1.15);
+        const cy = clamp(rawCy, radius * 1.05, maze.height - radius * 1.05);
+
+        if (polyEdges.length > 0 && !isPointInsidePolygon(cx, cy, polyEdges, radius * 0.78)) {
+          continue;
+        }
+        const tooClose = zones.some(
+          (z) => Math.hypot(z.x - cx, z.y - cy) < Math.max(minSpacing, (z.radius ?? 40) + radius + 24)
+        );
+        if (tooClose) continue;
+
+        zones.push({
+          kind,
+          x: Number(cx.toFixed(1)),
+          y: Number(cy.toFixed(1)),
+          w: radius * 2,
+          h: radius * 2,
+          radius,
+        });
+        break;
+      }
+    }
+    return zones;
+  }
+
+  const maxAttempts = count * 22;
+  for (let attempt = 0; attempt < maxAttempts && zones.length < count; attempt += 1) {
+    const c = Math.floor(Math.random() * maze.cols);
+    const r = Math.floor(Math.random() * maze.rows);
+    // Avoid outer spawn corners so players don't spawn directly in slow/slippery hazards
+    const isCorner =
+      (c === 0 || c === maze.cols - 1) && (r === 0 || r === maze.rows - 1);
+    if (isCorner) continue;
+
+    const jitter = isOrganic ? cs * 0.42 : 0;
+    const rawCx = (c + 0.5) * cs + (Math.random() - 0.5) * jitter;
+    const rawCy = (r + 0.5) * cs + (Math.random() - 0.5) * jitter;
+    const radius = Math.round(radiusMin + Math.random() * (radiusMax - radiusMin));
+    const cx = clamp(rawCx, radius * 0.9, maze.width - radius * 0.9);
+    const cy = clamp(rawCy, radius * 0.9, maze.height - radius * 0.9);
+
+    if (polyEdges.length > 0 && !isPointInsidePolygon(cx, cy, polyEdges, radius * 0.72)) {
+      continue;
+    }
+
+    const spacingPad = isOrganic ? 6 : 16;
+    const overlaps = zones.some(
+      (z) => Math.hypot(z.x - cx, z.y - cy) < (z.radius ?? 40) + radius + spacingPad
+    );
+    if (overlaps) continue;
+
+    zones.push({
+      kind,
+      x: Number(cx.toFixed(1)),
+      y: Number(cy.toFixed(1)),
+      w: radius * 2,
+      h: radius * 2,
+      radius,
+    });
+  }
+  return zones;
+}
+
+function applyMazeTheme(maze: MazeData, theme: MazeThemeId): MazeData {
+  maze.theme = theme;
+  if (theme === 'classic') {
+    return maze;
+  }
+
+  if (theme === 'throne') {
+    // Open royal arena: clear all interior walls, place one solid raised throne dais in the center
+    maze.polygonBoundary = undefined;
+    maze.bushes = undefined;
+    maze.zones = [];
+    for (let r = 1; r < maze.rows; r += 1) {
+      for (let c = 0; c < maze.cols; c += 1) {
+        maze.hWalls[r][c] = false;
+      }
+    }
+    for (let r = 0; r < maze.rows; r += 1) {
+      for (let c = 1; c < maze.cols; c += 1) {
+        maze.vWalls[r][c] = false;
+      }
+    }
+    const outerWalls = buildWallRects(
+      maze.cols,
+      maze.rows,
+      maze.cellSize,
+      maze.wallThickness,
+      maze.hWalls,
+      maze.vWalls
+    );
+    const daisWall: WallRect = {
+      x: Math.round(maze.width / 2 - THRONE_DAIS_W / 2),
+      y: Math.round(maze.height / 2 - THRONE_DAIS_H / 2),
+      w: THRONE_DAIS_W,
+      h: THRONE_DAIS_H,
+    };
+    maze.walls = [...outerWalls, daisWall];
+    return maze;
+  }
+
+  const polyEdges = buildPolygonEdges(maze.polygonBoundary);
+
+  if (theme === 'desert') {
+    maze.zones = generateTerrainZones(maze, 'sand', maze.cols >= 12 ? 8 : 6, 36, 56, polyEdges);
+    return maze;
+  }
+
+  if (theme === 'ice') {
+    // Full-map frozen ice sheet — entire arena is slippery
+    maze.zones = [];
+    return maze;
+  }
+
+  if (theme === 'factory' || theme === 'cyberpunk') {
+    maze.zones = generateTerrainZones(
+      maze,
+      'boost',
+      theme === 'cyberpunk' ? (maze.cols >= 12 ? 6 : 4) : maze.cols >= 12 ? 5 : 3,
+      36,
+      46,
+      polyEdges
+    );
+    return maze;
+  }
+
+  // Swamp: turn ~58% of interior maze walls into passable tree/bush cover + add flooded water patches
+  const bushes: WallRect[] = [];
+  const half = maze.wallThickness / 2;
+  const cs = maze.cellSize;
+
+  for (let r = 1; r < maze.rows; r += 1) {
+    for (let c = 0; c < maze.cols; c += 1) {
+      if (maze.hWalls[r][c] && Math.random() < 0.58) {
+        maze.hWalls[r][c] = false;
+        bushes.push({
+          x: Math.max(0, c * cs - half),
+          y: Math.max(0, r * cs - half),
+          w: cs + maze.wallThickness,
+          h: maze.wallThickness,
+        });
+      }
+    }
+  }
+  for (let r = 0; r < maze.rows; r += 1) {
+    for (let c = 1; c < maze.cols; c += 1) {
+      if (maze.vWalls[r][c] && Math.random() < 0.58) {
+        maze.vWalls[r][c] = false;
+        bushes.push({
+          x: Math.max(0, c * cs - half),
+          y: Math.max(0, r * cs - half),
+          w: maze.wallThickness,
+          h: cs + maze.wallThickness,
+        });
+      }
+    }
+  }
+
+  maze.walls = buildWallRects(
+    maze.cols,
+    maze.rows,
+    maze.cellSize,
+    maze.wallThickness,
+    maze.hWalls,
+    maze.vWalls
+  );
+  maze.bushes = bushes;
+  maze.zones = generateTerrainZones(maze, 'water', maze.cols >= 12 ? 6 : 4, 38, 56, polyEdges);
+  return maze;
+}
+
+function buildArenaMaze(
+  config: MatchConfig,
+  playerCount: number,
+  forcedTheme?: MazeThemeId
+): MazeData {
   const mode: GameModeId = config.gameMode ?? 'classic';
+  const theme: MazeThemeId =
+    forcedTheme ??
+    (config.mapTheme && config.mapTheme !== 'random' ? config.mapTheme : rollMazeTheme());
+  if (theme === 'throne') {
+    const { cols, rows } = getMazeDimensions(config.mazeScale, playerCount, mode);
+    const maze = generateMaze(cols, rows, { clearCenterRadius: 120 });
+    return applyMazeTheme(maze, 'throne');
+  }
   if (mode === 'classic' && playerCount > 4) {
-    return generatePolygonMaze(playerCount);
+    return applyMazeTheme(generatePolygonMaze(playerCount), theme);
   }
   const { cols, rows } = getMazeDimensions(config.mazeScale, playerCount, mode);
-  return generateMaze(cols, rows, {
+  const maze = generateMaze(cols, rows, {
     clearCenterRadius: mode === 'control' ? 76 : undefined,
     ctfClear: mode === 'ctf',
   });
+  return applyMazeTheme(maze, theme);
 }
 
 export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNumber = 1): GameWorldState {
@@ -595,11 +902,12 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
       activePowerUp: null,
       powerUpAmmo: 0,
       hasShield: false,
-      maxBullets: MAX_STANDARD_BULLETS,
+      maxBullets: maze.theme === 'factory' ? MAX_STANDARD_BULLETS * 2 : MAX_STANDARD_BULLETS,
       cooldown: 0,
       recoil: 0,
       invulnerableTimer: 0.6,
       speedTimer: 0,
+      sandSink: 0,
     };
   });
 
@@ -607,7 +915,7 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
   const redHomeX = 0.5 * maze.cellSize;
   const blueHomeX = (maze.cols - 0.5) * maze.cellSize;
 
-  return {
+  const world: GameWorldState = {
     tick: 0,
     phase: 'PLAYING',
     phaseTimer: 0,
@@ -618,7 +926,7 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
     tanks,
     bullets: [],
     powerUps: [],
-    powerUpSpawnTimer: 3.5,
+    powerUpSpawnTimer: maze.theme === 'cyberpunk' ? 1.0 : 3.5,
     teamScores: gameMode === 'ctf' || gameMode === 'tdm' ? { red: 0, blue: 0 } : undefined,
     controlZone:
       gameMode === 'control'
@@ -664,11 +972,32 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
     roundWinnerName: null,
     matchWinnerId: null,
     matchWinnerName: null,
+    throneTankId: null,
+    pendingThroneTankId: null,
   };
+  if (maze.theme === 'throne' && world.tanks.length > 0) {
+    const king = world.tanks[0];
+    world.throneTankId = king.id;
+    king.onThrone = true;
+    king.x = maze.width / 2;
+    king.y = maze.height / 2;
+    king.angle = Math.PI / 2;
+  }
+  if (maze.theme === 'cyberpunk' && world.config.powerUpsEnabled) {
+    const polyEdges = buildPolygonEdges(maze.polygonBoundary);
+    for (let i = 0; i < 3; i += 1) spawnPowerUp(world, polyEdges);
+  }
+  return world;
 }
 
 export function startNextRound(world: GameWorldState): void {
-  const maze = buildArenaMaze(world.config, world.tanks.length);
+  const requestedKingId =
+    world.pendingThroneTankId &&
+    world.tanks.some((t) => t.id === world.pendingThroneTankId)
+      ? world.pendingThroneTankId
+      : null;
+  const forcedTheme: MazeThemeId | undefined = requestedKingId ? 'throne' : undefined;
+  const maze = buildArenaMaze(world.config, world.tanks.length, forcedTheme);
   const spawns = getSpawnPoints(maze, world.tanks, world.gameMode);
 
   world.maze = maze;
@@ -677,12 +1006,23 @@ export function startNextRound(world: GameWorldState): void {
   world.phaseTimer = 0;
   world.bullets = [];
   world.powerUps = [];
-  world.powerUpSpawnTimer = 3.5;
+  world.powerUpSpawnTimer = maze.theme === 'cyberpunk' ? 1.0 : 3.5;
   world.roundWinnerId = null;
   world.roundWinnerName = null;
+  world.pendingThroneTankId = null;
 
+  const kingId =
+    maze.theme === 'throne'
+      ? requestedKingId ?? world.tanks[0]?.id ?? null
+      : null;
+  world.throneTankId = kingId;
+
+  let floorIdx = 0;
   world.tanks.forEach((tank, idx) => {
-    const sp = spawns[idx];
+    const isKing = kingId !== null && tank.id === kingId;
+    const sp = isKing ? { x: maze.width / 2, y: maze.height / 2, angle: Math.PI / 2 } : spawns[floorIdx % spawns.length];
+    if (!isKing) floorIdx += 1;
+    void idx;
     tank.x = sp.x;
     tank.y = sp.y;
     tank.angle = sp.angle;
@@ -693,11 +1033,19 @@ export function startNextRound(world: GameWorldState): void {
     tank.activePowerUp = null;
     tank.powerUpAmmo = 0;
     tank.hasShield = false;
+    tank.maxBullets = maze.theme === 'factory' ? MAX_STANDARD_BULLETS * 2 : MAX_STANDARD_BULLETS;
     tank.cooldown = 0.25;
     tank.recoil = 0;
     tank.invulnerableTimer = 0.6;
     tank.speedTimer = 0;
+    tank.sandSink = 0;
+    tank.onThrone = isKing;
+    tank.roundKills = 0;
   });
+  if (maze.theme === 'cyberpunk' && world.config.powerUpsEnabled) {
+    const polyEdges = buildPolygonEdges(maze.polygonBoundary);
+    for (let i = 0; i < 3; i += 1) spawnPowerUp(world, polyEdges);
+  }
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -1426,6 +1774,93 @@ function fireWeapon(
     return;
   }
 
+  if (tank.activePowerUp === 'EMP') {
+    tank.cooldown = 0.6;
+    tank.recoil = 0.5;
+    tank.powerUpAmmo -= 1;
+    if (tank.powerUpAmmo <= 0) tank.activePowerUp = null;
+
+    const empRadius = 155;
+    const empSq = empRadius * empRadius;
+    // Clear enemy bullets inside the EMP pulse
+    for (let bi = world.bullets.length - 1; bi >= 0; bi -= 1) {
+      const b = world.bullets[bi];
+      if (b.ownerId === tank.id) continue;
+      if ((b.x - tank.x) ** 2 + (b.y - tank.y) ** 2 <= empSq) {
+        world.bullets.splice(bi, 1);
+      }
+    }
+    // Damage/break shields on enemy tanks within EMP blast
+    for (const other of world.tanks) {
+      if (!other.alive || other.id === tank.id) continue;
+      if (areAllies(world, tank, other)) continue;
+      if ((other.x - tank.x) ** 2 + (other.y - tank.y) ** 2 <= (empRadius + TANK_RADIUS) ** 2) {
+        damageTank(world, other, events, tank);
+      }
+    }
+    events.push({
+      id: genId('ev'),
+      type: 'explosion',
+      x: tank.x,
+      y: tank.y,
+      color: 'cyan',
+      skinId: tank.skinId,
+    });
+    return;
+  }
+
+  if (tank.activePowerUp === 'TELEPORT') {
+    tank.cooldown = 0.5;
+    tank.recoil = 0;
+    tank.powerUpAmmo -= 1;
+    if (tank.powerUpAmmo <= 0) tank.activePowerUp = null;
+
+    let bestX = tank.x;
+    let bestY = tank.y;
+    let bestScore = -1;
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const c = Math.floor(Math.random() * world.maze.cols);
+      const r = Math.floor(Math.random() * world.maze.rows);
+      const cx = (c + 0.5) * world.maze.cellSize;
+      const cy = (r + 0.5) * world.maze.cellSize;
+      if (polyEdges.length > 0 && !isPointInsidePolygon(cx, cy, polyEdges, TANK_RADIUS + 8)) {
+        continue;
+      }
+      const dSelf = Math.hypot(cx - tank.x, cy - tank.y);
+      if (dSelf < 100) continue;
+      let minThreat = Infinity;
+      for (const b of world.bullets) {
+        if (b.ownerId === tank.id) continue;
+        minThreat = Math.min(minThreat, Math.hypot(cx - b.x, cy - b.y));
+      }
+      for (const o of world.tanks) {
+        if (!o.alive || o.id === tank.id) continue;
+        minThreat = Math.min(minThreat, Math.hypot(cx - o.x, cy - o.y));
+      }
+      const score = minThreat === Infinity ? dSelf : minThreat;
+      if (score > bestScore) {
+        bestScore = score;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+    tank.x = bestX;
+    tank.y = bestY;
+    tank.vx = 0;
+    tank.vy = 0;
+    tank.sandSink = 0;
+    tank.invulnerableTimer = Math.max(tank.invulnerableTimer, 0.55);
+    events.push({
+      id: genId('ev'),
+      type: 'pickup',
+      x: bestX,
+      y: bestY,
+      color: 'cyan',
+      powerUp: 'TELEPORT',
+    });
+    return;
+  }
+
   if (activeOwnedBullets >= tank.maxBullets) {
     return;
   }
@@ -1472,7 +1907,7 @@ function damageTank(
   events: GameEvent[],
   attacker?: TankState
 ): void {
-  if (!tank.alive || tank.invulnerableTimer > 0) return;
+  if (!tank.alive || tank.invulnerableTimer > 0 || tank.onThrone) return;
   const killerSkinId = attacker?.skinId;
 
   if (tank.hasShield) {
@@ -1492,6 +1927,29 @@ function damageTank(
   tank.alive = false;
   if (world.gameMode !== 'classic') {
     tank.respawnTimer = 2.4;
+  }
+
+  // Track single-round kills for the "CÂN HẾT" throne trigger in PvP matches
+  if (attacker && attacker.id !== tank.id && !areAllies(world, attacker, tank)) {
+    attacker.roundKills = (attacker.roundKills ?? 0) + 1;
+    const humanCount = world.tanks.filter((t) => !t.isBot).length;
+    if (
+      humanCount >= 2 &&
+      !attacker.isBot &&
+      attacker.roundKills >= 3 &&
+      world.maze.theme !== 'throne' &&
+      !world.pendingThroneTankId
+    ) {
+      world.pendingThroneTankId = attacker.id;
+      events.push({
+        id: genId('ev'),
+        type: 'capture',
+        x: attacker.x,
+        y: attacker.y,
+        color: attacker.color,
+        message: 'CÂN HẾT! LÊN NGAI VÀNG!',
+      });
+    }
   }
 
   // Drop carried flag in CTF
@@ -1544,9 +2002,11 @@ function damageTank(
 
 function spawnPowerUp(world: GameWorldState, polyEdges: PolyEdge[]): void {
   if (!world.config.powerUpsEnabled) return;
-  if (world.powerUps.length >= 4) return;
+  const isCyber = world.maze.theme === 'cyberpunk';
+  const maxItems = isCyber ? 7 : 4;
+  if (world.powerUps.length >= maxItems) return;
 
-  const types: PowerUpType[] = [
+  const baseTypes: PowerUpType[] = [
     'LASER',
     'TRIPLE',
     'MISSILE',
@@ -1556,18 +2016,27 @@ function spawnPowerUp(world: GameWorldState, polyEdges: PolyEdge[]): void {
     'PHASE_BOMB',
     'SPEED',
   ];
-  const chosenType = types[Math.floor(Math.random() * types.length)];
+  const cyberExclusiveTypes: PowerUpType[] = ['EMP', 'TELEPORT', 'OVERDRIVE'];
+  const pool =
+    isCyber && Math.random() < 0.68 ? cyberExclusiveTypes : baseTypes;
+  const chosenType = pool[Math.floor(Math.random() * pool.length)];
 
-  for (let attempt = 0; attempt < 18; attempt += 1) {
+  for (let attempt = 0; attempt < 22; attempt += 1) {
     const c = Math.floor(Math.random() * world.maze.cols);
     const r = Math.floor(Math.random() * world.maze.rows);
     const px = (c + 0.5) * world.maze.cellSize;
     const py = (r + 0.5) * world.maze.cellSize;
 
     if (polyEdges.length > 0 && !isPointInsidePolygon(px, py, polyEdges, 42)) continue;
+    if (
+      world.maze.theme === 'throne' &&
+      Math.hypot(px - world.maze.width / 2, py - world.maze.height / 2) < 98
+    ) {
+      continue;
+    }
 
-    const tooClose = world.tanks.some((t) => t.alive && (t.x - px) ** 2 + (t.y - py) ** 2 < 65 * 65);
-    const occupied = world.powerUps.some((p) => (p.x - px) ** 2 + (p.y - py) ** 2 < 45 * 45);
+    const tooClose = world.tanks.some((t) => t.alive && (t.x - px) ** 2 + (t.y - py) ** 2 < 58 * 58);
+    const occupied = world.powerUps.some((p) => (p.x - px) ** 2 + (p.y - py) ** 2 < 42 * 42);
     if (!tooClose && !occupied) {
       world.powerUps.push({
         id: genId('pu'),
@@ -1622,7 +2091,8 @@ export function stepWorld(
   world.powerUpSpawnTimer -= dt;
   if (world.powerUpSpawnTimer <= 0) {
     spawnPowerUp(world, polyEdges);
-    world.powerUpSpawnTimer = 6.0 + Math.random() * 4;
+    const isCyber = world.maze.theme === 'cyberpunk';
+    world.powerUpSpawnTimer = isCyber ? 2.6 + Math.random() * 2.0 : 6.0 + Math.random() * 4;
   }
 
   // 2. Respawn timer for non-classic continuous modes
@@ -1647,6 +2117,7 @@ export function stepWorld(
         tank.cooldown = 0.25;
         tank.invulnerableTimer = 1.6;
         tank.speedTimer = 0;
+        tank.sandSink = 0;
       }
     }
   }
@@ -1668,6 +2139,20 @@ export function stepWorld(
           fire: false,
         });
 
+    if (tank.onThrone) {
+      tank.vx = 0;
+      tank.vy = 0;
+      tank.x = world.maze.width / 2;
+      tank.y = world.maze.height / 2;
+      const turnInput = (inp.right ? 1 : 0) - (inp.left ? 1 : 0) || (inp.joyX ?? 0);
+      if (Math.abs(turnInput) > 0.1) {
+        tank.angle += clamp(turnInput, -1, 1) * 3.1 * dt;
+      } else {
+        tank.angle += dt * 0.45;
+      }
+      continue;
+    }
+
     stepTankMovement(tank, inp, world.maze, dt, polyEdges);
 
     if (inp.fire && tank.cooldown <= 0) {
@@ -1678,10 +2163,10 @@ export function stepWorld(
   // Tank vs Tank solid separation
   for (let i = 0; i < world.tanks.length; i += 1) {
     const a = world.tanks[i];
-    if (!a.alive) continue;
+    if (!a.alive || a.onThrone) continue;
     for (let j = i + 1; j < world.tanks.length; j += 1) {
       const b = world.tanks[j];
-      if (!b.alive) continue;
+      if (!b.alive || b.onThrone) continue;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const minD = TANK_RADIUS * 2;
@@ -1704,17 +2189,26 @@ export function stepWorld(
     const pu = world.powerUps[pIdx];
     pu.bobPhase += dt * 3;
     for (const tank of world.tanks) {
-      if (!tank.alive) continue;
+      if (!tank.alive || tank.onThrone) continue;
       const dSq = (tank.x - pu.x) ** 2 + (tank.y - pu.y) ** 2;
       if (dSq <= (TANK_RADIUS + 16) ** 2) {
         if (pu.type === 'SHIELD') {
           tank.hasShield = true;
         } else if (pu.type === 'SPEED') {
           tank.speedTimer = 6.0;
+        } else if (pu.type === 'OVERDRIVE') {
+          tank.hasShield = true;
+          tank.speedTimer = 6.5;
         } else {
           tank.activePowerUp = pu.type;
           tank.powerUpAmmo =
-            pu.type === 'GATLING' ? 14 : pu.type === 'TRIPLE' ? 3 : pu.type === 'LASER' ? 2 : 2;
+            pu.type === 'GATLING'
+              ? 14
+              : pu.type === 'TRIPLE'
+                ? 3
+                : pu.type === 'EMP' || pu.type === 'TELEPORT'
+                  ? 1
+                  : 2;
         }
         events.push({
           id: genId('ev'),
@@ -1901,8 +2395,12 @@ export function stepWorld(
       }
     }
   } else if (world.gameMode === 'classic' && world.tanks.length >= 2) {
-    const aliveTanks = world.tanks.filter((t) => t.alive);
-    if (aliveTanks.length <= 1) {
+    const isThroneMap = world.maze.theme === 'throne';
+    const aliveTanks = world.tanks.filter((t) => t.alive && (!isThroneMap || !t.onThrone));
+    const totalFighters = isThroneMap
+      ? world.tanks.filter((t) => !t.onThrone).length
+      : world.tanks.length;
+    if (totalFighters >= 2 ? aliveTanks.length <= 1 : aliveTanks.length === 0) {
       if (world.phaseTimer <= 0) {
         world.phaseTimer = 1.5;
       } else {
@@ -2101,7 +2599,7 @@ function stepBulletsOnly(
       let hitTankT = wallHit ? wallHit.t : 1.0001;
 
       for (const tank of world.tanks) {
-        if (!tank.alive) continue;
+        if (!tank.alive || tank.onThrone) continue;
         if (tank.id === b.ownerId && b.selfGrace > 0) continue;
         if (tank.id === b.ownerId && !world.config.friendlyFire) continue;
         if (ownerTank && areAllies(world, ownerTank, tank)) continue;
@@ -2146,6 +2644,33 @@ function stepBulletsOnly(
   }
 }
 
+function findTerrainZoneAt(maze: MazeData, x: number, y: number): TerrainZone | null {
+  const zones = maze.zones;
+  if (!zones || zones.length === 0) return null;
+  for (let i = 0; i < zones.length; i += 1) {
+    const z = zones[i];
+    if (z.kind === 'sand' || z.kind === 'water') {
+      const zr = z.radius ?? Math.min(z.w, z.h) * 0.5;
+      const lx = x - z.x;
+      const ly = y - z.y;
+      const maxR = zr * 2.05;
+      if (lx * lx + ly * ly > maxR * maxR) continue;
+      if (isPointInPolygonLocal(lx, ly, getOrganicZonePoints(z, 20))) return z;
+    } else if (z.radius !== undefined) {
+      const dx = x - z.x;
+      const dy = y - z.y;
+      if (dx * dx + dy * dy <= z.radius * z.radius) return z;
+    } else if (x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h) {
+      return z;
+    }
+  }
+  return null;
+}
+
+export function getTerrainZoneAt(maze: MazeData, x: number, y: number): TerrainZoneKind | null {
+  return findTerrainZoneAt(maze, x, y)?.kind ?? null;
+}
+
 export function stepTankMovement(
   tank: TankState,
   inp: ClientInputState,
@@ -2157,12 +2682,53 @@ export function stepTankMovement(
     tank.speedTimer = Math.max(0, (tank.speedTimer ?? 0) - dt);
   }
   const boostActive = (tank.speedTimer ?? 0) > 0;
-  const speedMult = boostActive ? 1.52 : 1;
-  const turnMult = boostActive ? 1.28 : 1;
+  const activeZone = findTerrainZoneAt(maze, tank.x, tank.y);
+  const zone = activeZone?.kind ?? null;
 
   const joyX = inp.joyX ?? 0;
   const joyY = inp.joyY ?? 0;
   const joyMag = Math.hypot(joyX, joyY);
+  const isTurning = inp.left || inp.right || joyMag > 0.14;
+  const isThrusting = inp.up || inp.down || joyMag > 0.14;
+
+  // Update progressive quicksand sinking state
+  let sandSink = tank.sandSink ?? 0;
+  if (zone === 'sand' && activeZone) {
+    if (boostActive) {
+      // Speed boost powers through sand and shakes off accumulated sink
+      sandSink = Math.max(0, Math.min(0.28, sandSink - dt * 1.4));
+    } else if (isTurning && isThrusting && sandSink > 0.48) {
+      // Rocking / wiggling treads breaks the suction slightly so players can fight free
+      sandSink = Math.max(0.42, sandSink - dt * 0.18);
+    } else if (!isThrusting) {
+      // Sitting idle in quicksand sinks quickly
+      sandSink = Math.min(1, sandSink + dt * 0.58);
+    } else {
+      // Driving straight through still drags you down progressively
+      sandSink = Math.min(1, sandSink + dt * 0.34);
+    }
+  } else {
+    // Solid ground immediately pops the tank back up
+    sandSink = Math.max(0, sandSink - dt * 2.5);
+  }
+  tank.sandSink = sandSink;
+
+  const onIce = maze.theme === 'ice' || zone === 'ice';
+  const sandSpeedMult =
+    sandSink > 0 ? Math.max(0.16, 0.58 - sandSink * 0.42) : 0.58;
+  const zoneSpeedMult =
+    zone === 'sand'
+      ? sandSpeedMult
+      : zone === 'water'
+        ? 0.8
+        : onIce
+          ? 1.18
+          : zone === 'boost'
+            ? 1.48
+            : 1;
+  const sandTurnMult = zone === 'sand' ? Math.max(0.36, 0.86 - sandSink * 0.5) : onIce ? 1.16 : 1;
+  const speedMult = (boostActive ? 1.52 : 1) * zoneSpeedMult;
+  const turnMult = (boostActive ? 1.28 : 1) * sandTurnMult;
 
   let thrust = 0;
   if (joyMag > 0.14) {
@@ -2186,8 +2752,35 @@ export function stepTankMovement(
     if (inp.down) thrust -= TANK_REVERSE_MULT;
   }
 
-  tank.vx = Math.cos(tank.angle) * TANK_SPEED * speedMult * thrust;
-  tank.vy = Math.sin(tank.angle) * TANK_SPEED * speedMult * thrust;
+  let targetVx = Math.cos(tank.angle) * TANK_SPEED * speedMult * thrust;
+  let targetVy = Math.sin(tank.angle) * TANK_SPEED * speedMult * thrust;
+
+  // Quicksand suction gently pulls sinking tanks toward the deeper pocket center
+  if (zone === 'sand' && activeZone && !boostActive && sandSink > 0.12) {
+    const toCx = activeZone.x - tank.x;
+    const toCy = activeZone.y - tank.y;
+    const dist = Math.hypot(toCx, toCy);
+    if (dist > 6) {
+      const pullDirX = toCx / dist;
+      const pullDirY = toCy / dist;
+      const fightingOutward = targetVx * pullDirX + targetVy * pullDirY < -1;
+      const basePull = 9 + sandSink * 14;
+      const pullSpeed = fightingOutward ? basePull * 0.45 : basePull;
+      targetVx += pullDirX * pullSpeed;
+      targetVy += pullDirY * pullSpeed;
+    }
+  }
+
+  if (onIce) {
+    // Extremely slick full-map ice physics: wide drifts, heavy momentum carry, slow braking
+    const rate = thrust === 0 ? 0.85 : 1.15;
+    const iceLerp = Math.min(1, dt * rate);
+    tank.vx += (targetVx - tank.vx) * iceLerp;
+    tank.vy += (targetVy - tank.vy) * iceLerp;
+  } else {
+    tank.vx = targetVx;
+    tank.vy = targetVy;
+  }
 
   tank.x += tank.vx * dt;
   tank.y += tank.vy * dt;

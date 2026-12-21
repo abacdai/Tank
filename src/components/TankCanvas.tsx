@@ -4,6 +4,7 @@ import type {
   GameEvent,
   GameWorldState,
   LaserSegment,
+  MazeThemeId,
   PowerUpType,
   TankColorId,
   TankSkinId,
@@ -13,9 +14,12 @@ import {
   CELL_SIZE,
   TANK_RADIUS,
   TANK_SPEED,
+  getOrganicZonePoints,
+  getTerrainZoneAt,
   stepWorld,
   traceLaserSegments,
 } from '../shared/tankEngine.ts';
+import type { OrganicPoint } from '../shared/tankEngine.ts';
 import { soundFx } from '../utils/soundFx.ts';
 import {
   drawTankVehicle,
@@ -23,6 +27,7 @@ import {
   getSkinKillConfig,
   getSkinTrailConfig,
 } from './tankSkinRenderer.ts';
+import { drawRoyalCrown, drawThroneDais } from './tributeArt.ts';
 import type { SnapshotBuffer } from '../net/snapshotBuffer.ts';
 import type { TankPredictor } from '../net/prediction.ts';
 
@@ -97,6 +102,76 @@ const POWERUP_LABELS: Record<PowerUpType, { full: string; color: string }> = {
   MINE: { full: 'Mìn Nổ!', color: '#B45309' },
   PHASE_BOMB: { full: 'Bom Xuyên Tường!', color: '#7C3AED' },
   SPEED: { full: 'Tăng Tốc!', color: '#0891B2' },
+  EMP: { full: 'Xung EMP!', color: '#00E5FF' },
+  TELEPORT: { full: 'Dịch Chuyển!', color: '#D946EF' },
+  OVERDRIVE: { full: 'Quá Tải Cyber!', color: '#FACC15' },
+};
+
+const MAZE_THEME_STYLE: Record<
+  MazeThemeId,
+  {
+    backdrop: string;
+    floor: string;
+    grid: string;
+    wall: string;
+    banner?: string;
+    accent?: string;
+  }
+> = {
+  classic: {
+    backdrop: '#EAE5DA',
+    floor: '#F7F4ED',
+    grid: '#E8E3D7',
+    wall: '#242830',
+  },
+  desert: {
+    backdrop: '#DFCCA4',
+    floor: '#F2E0B6',
+    grid: '#E5CFA0',
+    wall: '#8B5A2B',
+    banner: 'Sa mạc · Vùng cát làm chậm',
+    accent: '#B45309',
+  },
+  swamp: {
+    backdrop: '#C6D1B4',
+    floor: '#DAE3C9',
+    grid: '#C2CFA9',
+    wall: '#344731',
+    banner: 'Đầm lầy · Cây xuyên qua & nước ngập',
+    accent: '#15803D',
+  },
+  ice: {
+    backdrop: '#C6E0F2',
+    floor: '#D8EEFB',
+    grid: 'rgba(125, 211, 252, 0.38)',
+    wall: '#2D6C94',
+    banner: 'Băng tuyết · Toàn bản đồ trơn trượt',
+    accent: '#0284C7',
+  },
+  factory: {
+    backdrop: '#D2D8DE',
+    floor: '#E5E9EE',
+    grid: '#CBD3DC',
+    wall: '#2C3540',
+    banner: 'Trạm năng lượng · Thảm tăng tốc',
+    accent: '#0891B2',
+  },
+  cyberpunk: {
+    backdrop: '#090D18',
+    floor: '#12182B',
+    grid: 'rgba(34, 211, 238, 0.14)',
+    wall: '#0F172A',
+    banner: 'Cyberpunk · Thành phố tương lai & mini box',
+    accent: '#22D3EE',
+  },
+  throne: {
+    backdrop: '#2C1810',
+    floor: '#F5EDE0',
+    grid: 'rgba(217, 119, 6, 0.16)',
+    wall: '#451A03',
+    banner: 'CÂN HẾT · Ngai vàng trên cao (Đạn bật ngược)',
+    accent: '#D97706',
+  },
 };
 
 export function TankCanvas({
@@ -119,6 +194,9 @@ export function TankCanvas({
   const lastTreadPosRef = useRef<Record<string, { x: number; y: number }>>({});
   const lastEngineAngleRef = useRef<{ id: string; angle: number } | null>(null);
   const skinTrailTimerRef = useRef<Record<string, number>>({});
+  const terrainTrailTimerRef = useRef<Record<string, number>>({});
+  const stuckAlertedRef = useRef<Record<string, boolean>>({});
+  const biomeBannerRef = useRef<{ text: string; color: string; life: number } | null>(null);
   const shakeRef = useRef<number>(0);
   const hitstopRef = useRef<number>(0);
   const syncTimerRef = useRef<number>(0);
@@ -175,7 +253,9 @@ export function TankCanvas({
     };
 
     const rebuildStaticCaches = (world: GameWorldState) => {
-      const { width, height, cellSize, walls, polygonBoundary } = world.maze;
+      const { width, height, cellSize, walls, polygonBoundary, theme = 'classic', zones } = world.maze;
+      const palette = MAZE_THEME_STYLE[theme] ?? MAZE_THEME_STYLE.classic;
+
       if (!floorCacheRef.current) {
         floorCacheRef.current = document.createElement('canvas');
       }
@@ -183,13 +263,364 @@ export function TankCanvas({
         wallsCacheRef.current = document.createElement('canvas');
       }
 
+      const drawFloorDecor = (fCtx: CanvasRenderingContext2D) => {
+        fCtx.fillStyle = palette.floor;
+        fCtx.fillRect(0, 0, width, height);
+
+        fCtx.strokeStyle = palette.grid;
+        fCtx.lineWidth = 1;
+        fCtx.beginPath();
+        const step = cellSize / 2;
+        for (let gx = step; gx < width; gx += step) {
+          fCtx.moveTo(gx, 0);
+          fCtx.lineTo(gx, height);
+        }
+        for (let gy = step; gy < height; gy += step) {
+          fCtx.moveTo(0, gy);
+          fCtx.lineTo(width, gy);
+        }
+        fCtx.stroke();
+
+        // Subtle desert sand ripples across background
+        if (theme === 'desert') {
+          fCtx.strokeStyle = 'rgba(180, 128, 60, 0.14)';
+          fCtx.lineWidth = 2;
+          for (let y = 30; y < height; y += 76) {
+            fCtx.beginPath();
+            fCtx.moveTo(0, y);
+            for (let x = 0; x <= width; x += 60) {
+              fCtx.quadraticCurveTo(x + 30, y + (x % 120 === 0 ? -7 : 7), x + 60, y);
+            }
+            fCtx.stroke();
+          }
+        } else if (theme === 'ice') {
+          // Full-map glossy frozen glacier surface with diagonal crystal sheen & fracture cracks
+          const iceSheen = fCtx.createLinearGradient(0, 0, width, height);
+          iceSheen.addColorStop(0, 'rgba(255, 255, 255, 0.5)');
+          iceSheen.addColorStop(0.28, 'rgba(186, 230, 253, 0.22)');
+          iceSheen.addColorStop(0.55, 'rgba(255, 255, 255, 0.42)');
+          iceSheen.addColorStop(0.82, 'rgba(125, 211, 252, 0.26)');
+          iceSheen.addColorStop(1, 'rgba(224, 242, 254, 0.48)');
+          fCtx.fillStyle = iceSheen;
+          fCtx.fillRect(0, 0, width, height);
+
+          // Broad diagonal mirror-ice glint bands
+          fCtx.fillStyle = 'rgba(255, 255, 255, 0.26)';
+          for (let x = -height; x < width + height; x += 210) {
+            fCtx.beginPath();
+            fCtx.moveTo(x, 0);
+            fCtx.lineTo(x + 48, 0);
+            fCtx.lineTo(x - height * 0.45 + 48, height);
+            fCtx.lineTo(x - height * 0.45, height);
+            fCtx.closePath();
+            fCtx.fill();
+          }
+
+          // Delicate glacial crack lines across the ice sheet
+          fCtx.strokeStyle = 'rgba(14, 116, 144, 0.16)';
+          fCtx.lineWidth = 1.4;
+          fCtx.lineCap = 'round';
+          for (let k = 0; k < 10; k += 1) {
+            const cx = ((k * 197 + 63) % Math.max(120, width - 80)) + 40;
+            const cy = ((k * 139 + 47) % Math.max(120, height - 80)) + 40;
+            fCtx.beginPath();
+            fCtx.moveTo(cx - 28, cy - 10);
+            fCtx.lineTo(cx, cy + 4);
+            fCtx.lineTo(cx + 32, cy - 8);
+            fCtx.moveTo(cx, cy + 4);
+            fCtx.lineTo(cx + 12, cy + 28);
+            fCtx.stroke();
+          }
+        } else if (theme === 'cyberpunk') {
+          // Futuristic neon boulevard accent lines & corner circuit nodes
+          fCtx.strokeStyle = 'rgba(217, 70, 239, 0.22)';
+          fCtx.lineWidth = 1.6;
+          for (let gx = cellSize; gx < width; gx += cellSize * 2) {
+            fCtx.beginPath();
+            fCtx.moveTo(gx, 0);
+            fCtx.lineTo(gx, height);
+            fCtx.stroke();
+          }
+          fCtx.fillStyle = 'rgba(34, 211, 238, 0.28)';
+          for (let gx = cellSize; gx < width; gx += cellSize) {
+            for (let gy = cellSize; gy < height; gy += cellSize) {
+              fCtx.fillRect(gx - 2, gy - 2, 4, 4);
+            }
+          }
+        } else if (theme === 'throne') {
+          // Grand royal marble hall with crimson velvet carpet walkways to the center dais
+          const midX = width / 2;
+          const midY = height / 2;
+          fCtx.fillStyle = '#991B1B';
+          fCtx.fillRect(midX - 28, 0, 56, height);
+          fCtx.fillRect(0, midY - 24, width, 48);
+          fCtx.strokeStyle = '#F59E0B';
+          fCtx.lineWidth = 3;
+          fCtx.beginPath();
+          fCtx.moveTo(midX - 24, 0);
+          fCtx.lineTo(midX - 24, height);
+          fCtx.moveTo(midX + 24, 0);
+          fCtx.lineTo(midX + 24, height);
+          fCtx.moveTo(0, midY - 20);
+          fCtx.lineTo(width, midY - 20);
+          fCtx.moveTo(0, midY + 20);
+          fCtx.lineTo(width, midY + 20);
+          fCtx.stroke();
+          // Golden ring halo around the base of the elevated dais
+          fCtx.strokeStyle = 'rgba(217, 119, 6, 0.35)';
+          fCtx.lineWidth = 2.5;
+          fCtx.beginPath();
+          fCtx.arc(midX, midY, 86, 0, Math.PI * 2);
+          fCtx.stroke();
+        }
+
+        // Bake terrain zones (sand pits, flooded water, slippery ice, boost pads)
+        if (zones && zones.length > 0) {
+          for (let i = 0; i < zones.length; i += 1) {
+            const z = zones[i];
+            const zr = z.radius ?? Math.min(z.w, z.h) * 0.5;
+            fCtx.save();
+            fCtx.translate(z.x, z.y);
+
+            if (z.kind === 'sand') {
+              const pts = getOrganicZonePoints(z, 24);
+              const seed = Math.abs(Math.sin(z.x * 12.9898 + z.y * 78.233) * 43758.5453) % 1;
+              const angle = seed * Math.PI * 2;
+              const cosA = Math.cos(angle);
+              const sinA = Math.sin(angle);
+
+              // Outer feathered drifted-sand apron (no hard circle or dashed ring)
+              fCtx.save();
+              fCtx.scale(1.14, 1.14);
+              fCtx.fillStyle = 'rgba(202, 152, 78, 0.28)';
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+              fCtx.restore();
+
+              // Main organic irregular quicksand drift
+              const sandGrad = fCtx.createLinearGradient(-zr * 1.1, -zr * 0.7, zr * 1.1, zr * 0.7);
+              sandGrad.addColorStop(0, 'rgba(216, 164, 88, 0.62)');
+              sandGrad.addColorStop(0.5, 'rgba(191, 126, 52, 0.68)');
+              sandGrad.addColorStop(1, 'rgba(166, 102, 38, 0.62)');
+              fCtx.fillStyle = sandGrad;
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+
+              // Clipped inner sunken pocket, curved wind ripples, and scattered grit
+              fCtx.save();
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.clip();
+
+              // Slightly recessed darker inner core to read as quicksand
+              fCtx.save();
+              fCtx.translate(cosA * zr * 0.08, sinA * zr * 0.06);
+              fCtx.scale(0.66, 0.64);
+              fCtx.fillStyle = 'rgba(138, 80, 26, 0.34)';
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+              fCtx.restore();
+
+              // Natural curved wind-blown dune ridges
+              fCtx.rotate(angle);
+              fCtx.lineCap = 'round';
+              for (let r = -2; r <= 2; r += 1) {
+                const ry = r * zr * 0.22;
+                const span = zr * (1.28 - Math.abs(r) * 0.16);
+                const wave = (r % 2 === 0 ? 1 : -1) * zr * 0.1;
+                fCtx.strokeStyle = 'rgba(122, 68, 22, 0.32)';
+                fCtx.lineWidth = 1.6;
+                fCtx.beginPath();
+                fCtx.moveTo(-span, ry);
+                fCtx.bezierCurveTo(
+                  -span * 0.35,
+                  ry + wave,
+                  span * 0.35,
+                  ry - wave,
+                  span,
+                  ry + 2
+                );
+                fCtx.stroke();
+
+                fCtx.strokeStyle = 'rgba(246, 214, 152, 0.35)';
+                fCtx.lineWidth = 1.0;
+                fCtx.beginPath();
+                fCtx.moveTo(-span * 0.9, ry - 2);
+                fCtx.bezierCurveTo(
+                  -span * 0.3,
+                  ry + wave - 2,
+                  span * 0.3,
+                  ry - wave - 2,
+                  span * 0.9,
+                  ry
+                );
+                fCtx.stroke();
+              }
+
+              // Coarse sand flecks / tiny pebbles inside the drift
+              for (let d = 0; d < 18; d += 1) {
+                const h1 = (Math.sin(z.x * (d + 1) * 3.17 + z.y * 1.91) * 43758.5453) % 1;
+                const h2 = (Math.sin(z.y * (d + 2) * 5.73 + z.x * 2.43) * 29413.127) % 1;
+                const fx = ((h1 < 0 ? h1 + 1 : h1) - 0.5) * zr * 2.4;
+                const fy = ((h2 < 0 ? h2 + 1 : h2) - 0.5) * zr * 1.25;
+                fCtx.fillStyle =
+                  d % 3 === 0
+                    ? 'rgba(116, 66, 24, 0.42)'
+                    : d % 3 === 1
+                      ? 'rgba(242, 206, 140, 0.5)'
+                      : 'rgba(154, 92, 34, 0.35)';
+                fCtx.beginPath();
+                fCtx.arc(fx, fy, d % 4 === 0 ? 1.9 : 1.15, 0, Math.PI * 2);
+                fCtx.fill();
+              }
+              fCtx.restore();
+
+              // Detached outer sand wisps so the drift blends into the surrounding desert
+              fCtx.save();
+              fCtx.rotate(angle);
+              fCtx.fillStyle = 'rgba(196, 142, 66, 0.36)';
+              fCtx.beginPath();
+              fCtx.ellipse(zr * 1.48, zr * 0.14, zr * 0.22, zr * 0.08, 0.25, 0, Math.PI * 2);
+              fCtx.fill();
+              fCtx.beginPath();
+              fCtx.ellipse(-zr * 1.42, -zr * 0.18, zr * 0.18, zr * 0.07, -0.2, 0, Math.PI * 2);
+              fCtx.fill();
+              fCtx.restore();
+            } else if (z.kind === 'water') {
+              const pts = getOrganicZonePoints(z, 24);
+              const seed = Math.abs(Math.sin(z.x * 12.9898 + z.y * 78.233 + 86.246) * 43758.5453) % 1;
+
+              // Subtle wet-ground shoreline halo underneath
+              fCtx.save();
+              fCtx.scale(1.06, 1.06);
+              fCtx.fillStyle = 'rgba(22, 68, 76, 0.24)';
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+              fCtx.restore();
+
+              // Crisp darker lower depth lip (matches attached puddle reference style)
+              fCtx.save();
+              fCtx.translate(0, 3.4);
+              fCtx.fillStyle = '#1E7EA9';
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+              fCtx.restore();
+
+              // Rich, natural non-transparent sky-blue puddle body
+              const waterGrad = fCtx.createLinearGradient(-zr * 0.8, -zr * 0.8, zr * 0.9, zr * 0.9);
+              waterGrad.addColorStop(0, '#3BB4E8');
+              waterGrad.addColorStop(0.55, '#2A9FD6');
+              waterGrad.addColorStop(1, '#2088BA');
+              fCtx.fillStyle = waterGrad;
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+
+              // Glossy curved highlight strip & specular pill clipped inside puddle
+              fCtx.save();
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.clip();
+
+              fCtx.strokeStyle = 'rgba(155, 228, 255, 0.72)';
+              fCtx.lineWidth = Math.max(3.5, zr * 0.11);
+              fCtx.lineCap = 'round';
+              fCtx.beginPath();
+              fCtx.moveTo(-zr * 0.56, -zr * 0.12);
+              fCtx.quadraticCurveTo(-zr * 0.44, -zr * 0.48, -zr * 0.04, -zr * 0.48);
+              fCtx.stroke();
+
+              // Small companion specular pill near left curve
+              fCtx.fillStyle = 'rgba(182, 238, 255, 0.75)';
+              fCtx.beginPath();
+              fCtx.ellipse(-zr * 0.68, zr * 0.04, zr * 0.08, zr * 0.045, -0.35, 0, Math.PI * 2);
+              fCtx.fill();
+
+              // Subtle secondary softer sheen on lower right
+              fCtx.strokeStyle = 'rgba(125, 211, 252, 0.28)';
+              fCtx.lineWidth = 2.4;
+              fCtx.beginPath();
+              fCtx.moveTo(zr * 0.14, zr * 0.34);
+              fCtx.quadraticCurveTo(zr * 0.42, zr * 0.32, zr * 0.56, zr * 0.14);
+              fCtx.stroke();
+              fCtx.restore();
+
+              // Detached mini puddle droplet matching the reference puddle illustration
+              const dropAng = seed * Math.PI * 0.7 + 0.35;
+              const dropX = Math.cos(dropAng) * zr * 1.18;
+              const dropY = Math.sin(dropAng) * zr * 0.92;
+              const dropR = Math.max(5.5, zr * 0.16);
+              fCtx.fillStyle = '#1E7EA9';
+              fCtx.beginPath();
+              fCtx.ellipse(dropX, dropY + 1.8, dropR * 1.28, dropR * 0.78, 0.15, 0, Math.PI * 2);
+              fCtx.fill();
+              fCtx.fillStyle = '#2EA4DA';
+              fCtx.beginPath();
+              fCtx.ellipse(dropX, dropY, dropR * 1.28, dropR * 0.78, 0.15, 0, Math.PI * 2);
+              fCtx.fill();
+              fCtx.fillStyle = 'rgba(182, 238, 255, 0.68)';
+              fCtx.beginPath();
+              fCtx.ellipse(dropX - dropR * 0.35, dropY - dropR * 0.22, dropR * 0.35, dropR * 0.18, -0.2, 0, Math.PI * 2);
+              fCtx.fill();
+            } else if (z.kind === 'ice') {
+              const grad = fCtx.createLinearGradient(-zr, -zr, zr, zr);
+              grad.addColorStop(0, 'rgba(186, 230, 253, 0.72)');
+              grad.addColorStop(0.5, 'rgba(125, 211, 252, 0.48)');
+              grad.addColorStop(1, 'rgba(224, 242, 254, 0.72)');
+              fCtx.fillStyle = grad;
+              fCtx.beginPath();
+              fCtx.arc(0, 0, zr, 0, Math.PI * 2);
+              fCtx.fill();
+
+              fCtx.strokeStyle = 'rgba(14, 165, 233, 0.45)';
+              fCtx.lineWidth = 2;
+              fCtx.stroke();
+
+              // Diagonal crystal sheen stripes
+              fCtx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+              fCtx.lineWidth = 3;
+              fCtx.beginPath();
+              fCtx.moveTo(-zr * 0.5, zr * 0.2);
+              fCtx.lineTo(zr * 0.25, -zr * 0.55);
+              fCtx.moveTo(-zr * 0.15, zr * 0.55);
+              fCtx.lineTo(zr * 0.55, -zr * 0.15);
+              fCtx.stroke();
+            } else if (z.kind === 'boost') {
+              fCtx.fillStyle = 'rgba(8, 145, 178, 0.18)';
+              fCtx.beginPath();
+              fCtx.arc(0, 0, zr, 0, Math.PI * 2);
+              fCtx.fill();
+
+              fCtx.strokeStyle = 'rgba(6, 182, 212, 0.68)';
+              fCtx.lineWidth = 2.4;
+              fCtx.setLineDash([8, 6]);
+              fCtx.beginPath();
+              fCtx.arc(0, 0, zr * 0.92, 0, Math.PI * 2);
+              fCtx.stroke();
+              fCtx.setLineDash([]);
+
+              // Lightning boost symbol
+              fCtx.fillStyle = 'rgba(8, 145, 178, 0.68)';
+              fCtx.beginPath();
+              fCtx.moveTo(4, -14);
+              fCtx.lineTo(-9, 2);
+              fCtx.lineTo(-1, 2);
+              fCtx.lineTo(-4, 14);
+              fCtx.lineTo(9, -2);
+              fCtx.lineTo(1, -2);
+              fCtx.closePath();
+              fCtx.fill();
+            }
+
+            fCtx.restore();
+          }
+        }
+      };
+
       const floorCanvas = floorCacheRef.current;
       floorCanvas.width = width;
       floorCanvas.height = height;
       const fCtx = floorCanvas.getContext('2d');
       if (fCtx) {
         if (polygonBoundary && polygonBoundary.length >= 3) {
-          fCtx.fillStyle = '#EAE5DA';
+          fCtx.fillStyle = palette.backdrop;
           fCtx.fillRect(0, 0, width, height);
           fCtx.save();
           fCtx.beginPath();
@@ -199,40 +630,10 @@ export function TankCanvas({
           }
           fCtx.closePath();
           fCtx.clip();
-          fCtx.fillStyle = '#F7F4ED';
-          fCtx.fillRect(0, 0, width, height);
-
-          fCtx.strokeStyle = '#E8E3D7';
-          fCtx.lineWidth = 1;
-          fCtx.beginPath();
-          const step = cellSize / 2;
-          for (let gx = step; gx < width; gx += step) {
-            fCtx.moveTo(gx, 0);
-            fCtx.lineTo(gx, height);
-          }
-          for (let gy = step; gy < height; gy += step) {
-            fCtx.moveTo(0, gy);
-            fCtx.lineTo(width, gy);
-          }
-          fCtx.stroke();
+          drawFloorDecor(fCtx);
           fCtx.restore();
         } else {
-          fCtx.fillStyle = '#F7F4ED';
-          fCtx.fillRect(0, 0, width, height);
-
-          fCtx.strokeStyle = '#E8E3D7';
-          fCtx.lineWidth = 1;
-          fCtx.beginPath();
-          const step = cellSize / 2;
-          for (let gx = step; gx < width; gx += step) {
-            fCtx.moveTo(gx, 0);
-            fCtx.lineTo(gx, height);
-          }
-          for (let gy = step; gy < height; gy += step) {
-            fCtx.moveTo(0, gy);
-            fCtx.lineTo(width, gy);
-          }
-          fCtx.stroke();
+          drawFloorDecor(fCtx);
         }
       }
 
@@ -257,7 +658,7 @@ export function TankCanvas({
           wCtx.closePath();
           wCtx.stroke();
 
-          wCtx.strokeStyle = '#242830';
+          wCtx.strokeStyle = palette.wall;
           wCtx.lineWidth = 7;
           wCtx.beginPath();
           wCtx.moveTo(polygonBoundary[0].x, polygonBoundary[0].y);
@@ -269,15 +670,195 @@ export function TankCanvas({
           wCtx.restore();
         }
 
-        wCtx.fillStyle = 'rgba(28, 32, 38, 0.13)';
+        // Theme-specific wall shadows & custom wall materials
+        const shadowColor =
+          theme === 'ice'
+            ? 'rgba(14, 116, 144, 0.24)'
+            : theme === 'desert'
+              ? 'rgba(94, 56, 24, 0.26)'
+              : theme === 'swamp'
+                ? 'rgba(20, 36, 18, 0.3)'
+                : theme === 'cyberpunk'
+                  ? 'rgba(8, 145, 178, 0.28)'
+                  : 'rgba(28, 32, 38, 0.16)';
+        wCtx.fillStyle = shadowColor;
         for (let i = 0; i < walls.length; i += 1) {
           const w = walls[i];
           wCtx.fillRect(w.x + 2, w.y + 3, w.w, w.h);
         }
-        wCtx.fillStyle = '#242830';
-        for (let i = 0; i < walls.length; i += 1) {
-          const w = walls[i];
-          wCtx.fillRect(w.x, w.y, w.w, w.h);
+
+        if (theme === 'desert') {
+          // Weathered sandstone brick walls with mortar seams & sunlit rim
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            const isHoriz = w.w >= w.h;
+            wCtx.fillStyle = '#9A6332';
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+            // Sunlit top bevel
+            wCtx.fillStyle = '#E5BE86';
+            wCtx.fillRect(w.x, w.y, isHoriz ? w.w : Math.min(2, w.w), isHoriz ? Math.min(2, w.h) : w.h);
+            // Dark bottom base edge
+            wCtx.fillStyle = '#6B3E1A';
+            wCtx.fillRect(
+              isHoriz ? w.x : w.x + Math.max(0, w.w - 1.5),
+              isHoriz ? w.y + Math.max(0, w.h - 1.5) : w.y,
+              isHoriz ? w.w : 1.5,
+              isHoriz ? 1.5 : w.h
+            );
+            // Carved brick joint notches
+            wCtx.fillStyle = '#5E3818';
+            const step = 18;
+            if (isHoriz) {
+              for (let bx = w.x + step; bx < w.x + w.w - 4; bx += step) {
+                wCtx.fillRect(bx, w.y, 1.5, w.h);
+              }
+            } else {
+              for (let by = w.y + step; by < w.y + w.h - 4; by += step) {
+                wCtx.fillRect(w.x, by, w.w, 1.5);
+              }
+            }
+          }
+        } else if (theme === 'swamp') {
+          // Mossy ancient stone & driftwood logs
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            const isHoriz = w.w >= w.h;
+            wCtx.fillStyle = '#364A30';
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+            wCtx.fillStyle = '#202E1C';
+            wCtx.fillRect(
+              isHoriz ? w.x : w.x + Math.max(0, w.w - 1.6),
+              isHoriz ? w.y + Math.max(0, w.h - 1.6) : w.y,
+              isHoriz ? w.w : 1.6,
+              isHoriz ? 1.6 : w.h
+            );
+            // Bark/stone grain & moss patches
+            wCtx.fillStyle = '#5B8C3A';
+            const span = isHoriz ? w.w : w.h;
+            for (let p = 6; p < span - 8; p += 22) {
+              if (((i * 7 + p) % 3) === 0) continue;
+              const len = 8 + ((i + p) % 5);
+              if (isHoriz) {
+                wCtx.fillRect(w.x + p, w.y, Math.min(len, w.w - p), Math.min(3, w.h));
+                wCtx.fillStyle = '#7FB94A';
+                wCtx.fillRect(w.x + p + 1, w.y, Math.min(len * 0.55, w.w - p), 1.4);
+                wCtx.fillStyle = '#5B8C3A';
+              } else {
+                wCtx.fillRect(w.x, w.y + p, Math.min(3, w.w), Math.min(len, w.h - p));
+                wCtx.fillStyle = '#7FB94A';
+                wCtx.fillRect(w.x, w.y + p + 1, 1.4, Math.min(len * 0.55, w.h - p));
+                wCtx.fillStyle = '#5B8C3A';
+              }
+            }
+          }
+        } else if (theme === 'ice') {
+          // Translucent faceted glacial ice blocks with snow-frosted tops
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            const isHoriz = w.w >= w.h;
+            wCtx.fillStyle = '#33759D';
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+            // Inner crystal core
+            wCtx.fillStyle = '#5CAAD4';
+            wCtx.fillRect(w.x + 1, w.y + 1, Math.max(1, w.w - 2), Math.max(1, w.h - 2));
+            // Frosted specular top cap
+            wCtx.fillStyle = '#E6F5FE';
+            wCtx.fillRect(w.x, w.y, isHoriz ? w.w : Math.min(2.2, w.w), isHoriz ? Math.min(2.2, w.h) : w.h);
+            // Diagonal glint facets along long blocks
+            wCtx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+            const span = isHoriz ? w.w : w.h;
+            for (let p = 10; p < span - 10; p += 28) {
+              if (isHoriz) {
+                wCtx.beginPath();
+                wCtx.moveTo(w.x + p, w.y + w.h);
+                wCtx.lineTo(w.x + p + 6, w.y);
+                wCtx.lineTo(w.x + p + 11, w.y);
+                wCtx.lineTo(w.x + p + 5, w.y + w.h);
+                wCtx.closePath();
+                wCtx.fill();
+              } else {
+                wCtx.beginPath();
+                wCtx.moveTo(w.x, w.y + p);
+                wCtx.lineTo(w.x + w.w, w.y + p + 5);
+                wCtx.lineTo(w.x + w.w, w.y + p + 10);
+                wCtx.lineTo(w.x, w.y + p + 5);
+                wCtx.closePath();
+                wCtx.fill();
+              }
+            }
+          }
+        } else if (theme === 'factory') {
+          // Industrial gunmetal steel barriers with hazard stripes & glowing cyan conduit
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            const isHoriz = w.w >= w.h;
+            wCtx.fillStyle = '#2A3441';
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+            // Yellow caution stripes on ends
+            wCtx.fillStyle = '#EAB308';
+            if (isHoriz && w.w >= 20) {
+              wCtx.fillRect(w.x + 2, w.y + 0.5, 5, Math.max(1, w.h - 1));
+              wCtx.fillRect(w.x + w.w - 7, w.y + 0.5, 5, Math.max(1, w.h - 1));
+            } else if (!isHoriz && w.h >= 20) {
+              wCtx.fillRect(w.x + 0.5, w.y + 2, Math.max(1, w.w - 1), 5);
+              wCtx.fillRect(w.x + 0.5, w.y + w.h - 7, Math.max(1, w.w - 1), 5);
+            }
+            // Thin glowing cyan energy conduit down the center
+            wCtx.fillStyle = '#22D3EE';
+            if (isHoriz) {
+              wCtx.fillRect(w.x + 9, w.y + w.h * 0.5 - 0.8, Math.max(0, w.w - 18), 1.6);
+            } else {
+              wCtx.fillRect(w.x + w.w * 0.5 - 0.8, w.y + 9, 1.6, Math.max(0, w.h - 18));
+            }
+            // Metallic top rim bevel
+            wCtx.fillStyle = 'rgba(203, 213, 225, 0.32)';
+            wCtx.fillRect(w.x, w.y, w.w, Math.min(1.5, w.h));
+          }
+        } else if (theme === 'cyberpunk') {
+          // Dark obsidian neon circuit walls with cyan glow & magenta node caps
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            wCtx.fillStyle = '#0B1120';
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+          }
+          wCtx.strokeStyle = '#22D3EE';
+          wCtx.lineWidth = 1.8;
+          wCtx.shadowColor = '#22D3EE';
+          wCtx.shadowBlur = 7;
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            wCtx.strokeRect(w.x + 0.5, w.y + 0.5, Math.max(1, w.w - 1), Math.max(1, w.h - 1));
+          }
+          wCtx.shadowBlur = 0;
+          wCtx.fillStyle = '#E879F9';
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            if (i % 2 === 0) {
+              wCtx.fillRect(w.x, w.y, Math.min(8, w.w), Math.min(2.2, w.h));
+            }
+          }
+        } else if (theme === 'throne') {
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            if (w.w >= 90 && w.h >= 70) {
+              drawThroneDais(wCtx, w.x, w.y, w.w, w.h);
+            } else {
+              wCtx.fillStyle = '#3B1D0E';
+              wCtx.fillRect(w.x, w.y, w.w, w.h);
+              wCtx.fillStyle = '#F59E0B';
+              if (w.w >= w.h) {
+                wCtx.fillRect(w.x, w.y + w.h * 0.5 - 1, w.w, 2);
+              } else {
+                wCtx.fillRect(w.x + w.w * 0.5 - 1, w.y, 2, w.h);
+              }
+            }
+          }
+        } else {
+          wCtx.fillStyle = palette.wall;
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+          }
         }
       }
     };
@@ -562,13 +1143,30 @@ export function TankCanvas({
         }
       }
 
-      const mazeKey = `${renderWorld.roundNumber}_${renderWorld.gameMode}_${renderWorld.maze.width}_${renderWorld.maze.height}_${renderWorld.maze.walls.length}_${renderWorld.maze.polygonBoundary?.length ?? 0}`;
+      const activeTheme: MazeThemeId = renderWorld.maze.theme ?? 'classic';
+      const activeThemeStyle = MAZE_THEME_STYLE[activeTheme] ?? MAZE_THEME_STYLE.classic;
+      const mazeKey = `${renderWorld.roundNumber}_${renderWorld.gameMode}_${activeTheme}_${renderWorld.maze.width}_${renderWorld.maze.height}_${renderWorld.maze.walls.length}_${renderWorld.maze.bushes?.length ?? 0}_${renderWorld.maze.zones?.length ?? 0}_${renderWorld.maze.polygonBoundary?.length ?? 0}`;
       if (cachedMazeKeyRef.current !== mazeKey) {
         cachedMazeKeyRef.current = mazeKey;
         lastTreadPosRef.current = {};
         skinTrailTimerRef.current = {};
+        terrainTrailTimerRef.current = {};
+        stuckAlertedRef.current = {};
         cameraPosRef.current = null;
         rebuildStaticCaches(renderWorld);
+        if (currMode !== 'attract' && activeThemeStyle.banner) {
+          biomeBannerRef.current = {
+            text: activeThemeStyle.banner,
+            color: activeThemeStyle.accent ?? '#1C2026',
+            life: 2.8,
+          };
+        } else {
+          biomeBannerRef.current = null;
+        }
+      }
+      if (biomeBannerRef.current) {
+        biomeBannerRef.current.life -= dt;
+        if (biomeBannerRef.current.life <= 0) biomeBannerRef.current = null;
       }
 
       if (eventQueueRef.current.length > 0) {
@@ -733,6 +1331,122 @@ export function TankCanvas({
             skinTrailTimerRef.current[t.id] = nextEmit;
           }
         }
+
+        // Biome terrain interaction particles (water ripples/splashes, sand dust, ice sparks, boost trail, bush leaves)
+        if (moving) {
+          const nextTerr = (terrainTrailTimerRef.current[t.id] ?? 0) - dt;
+          if (nextTerr <= 0) {
+            const zone = getTerrainZoneAt(renderWorld.maze, t.x, t.y);
+            if (zone === 'water') {
+              terrainTrailTimerRef.current[t.id] = 0.14;
+              pushParticle({
+                x: t.x,
+                y: t.y,
+                vx: 0,
+                vy: 0,
+                life: 0.55,
+                maxLife: 0.55,
+                size: 8,
+                color: '#38BDF8',
+                shape: 'ring',
+                rot: 0,
+                vRot: 0,
+              });
+              for (let s = 0; s < 2; s += 1) {
+                const side = s === 0 ? 1 : -1;
+                const ang = t.angle + Math.PI + side * (0.6 + Math.random() * 0.4);
+                pushParticle({
+                  x: t.x - Math.cos(t.angle) * 6,
+                  y: t.y - Math.sin(t.angle) * 6,
+                  vx: Math.cos(ang) * (35 + Math.random() * 25),
+                  vy: Math.sin(ang) * (35 + Math.random() * 25),
+                  life: 0.28,
+                  maxLife: 0.28,
+                  size: 2.2,
+                  color: s === 0 ? '#E0F2FE' : '#0EA5E9',
+                  shape: 'circle',
+                  rot: 0,
+                  vRot: 0,
+                });
+              }
+            } else if (zone === 'sand') {
+              const sink = Math.min(1, Math.max(0, t.sandSink ?? 0));
+              terrainTrailTimerRef.current[t.id] = sink > 0.45 ? 0.07 : 0.11;
+              const burstCount = sink > 0.5 ? 2 : 1;
+              for (let b = 0; b < burstCount; b += 1) {
+                pushParticle({
+                  x: t.x - Math.cos(t.angle) * (10 + b * 4) + (Math.random() - 0.5) * 14,
+                  y: t.y - Math.sin(t.angle) * (10 + b * 4) + (Math.random() - 0.5) * 14,
+                  vx: -t.vx * 0.15 + (Math.random() - 0.5) * (24 + sink * 28),
+                  vy: -t.vy * 0.15 + (Math.random() - 0.5) * (24 + sink * 28),
+                  life: 0.36 + sink * 0.16,
+                  maxLife: 0.52,
+                  size: 3.4 + sink * 2.4 + Math.random() * 2,
+                  color: b === 0 ? '#C29350' : '#9A6326',
+                  shape: 'circle',
+                  rot: 0,
+                  vRot: 0,
+                });
+              }
+            } else if (zone === 'ice' || activeTheme === 'ice') {
+              terrainTrailTimerRef.current[t.id] = 0.07;
+              pushParticle({
+                x: t.x - Math.cos(t.angle) * 12 + (Math.random() - 0.5) * 16,
+                y: t.y - Math.sin(t.angle) * 12 + (Math.random() - 0.5) * 16,
+                vx: -t.vx * 0.16 + (Math.random() - 0.5) * 32,
+                vy: -t.vy * 0.16 + (Math.random() - 0.5) * 32,
+                life: 0.32,
+                maxLife: 0.32,
+                size: 3.1,
+                color: Math.random() < 0.5 ? '#BAE6FD' : '#FFFFFF',
+                shape: 'snow',
+                rot: Math.random() * Math.PI,
+                vRot: 6,
+              });
+            } else if (zone === 'boost') {
+              terrainTrailTimerRef.current[t.id] = 0.06;
+              pushParticle({
+                x: t.x - Math.cos(t.angle) * 14 + (Math.random() - 0.5) * 10,
+                y: t.y - Math.sin(t.angle) * 14 + (Math.random() - 0.5) * 10,
+                vx: -t.vx * 0.22,
+                vy: -t.vy * 0.22,
+                life: 0.24,
+                maxLife: 0.24,
+                size: 3,
+                color: '#22D3EE',
+                shape: 'bolt',
+                rot: t.angle,
+                vRot: 0,
+              });
+            } else if (renderWorld.maze.bushes?.length) {
+              const inBush = renderWorld.maze.bushes.some(
+                (b) =>
+                  t.x >= b.x - 14 &&
+                  t.x <= b.x + b.w + 14 &&
+                  t.y >= b.y - 14 &&
+                  t.y <= b.y + b.h + 14
+              );
+              if (inBush) {
+                terrainTrailTimerRef.current[t.id] = 0.16;
+                pushParticle({
+                  x: t.x + (Math.random() - 0.5) * 18,
+                  y: t.y + (Math.random() - 0.5) * 18,
+                  vx: (Math.random() - 0.5) * 28,
+                  vy: (Math.random() - 0.5) * 28,
+                  life: 0.45,
+                  maxLife: 0.45,
+                  size: 3.6,
+                  color: Math.random() < 0.5 ? '#4D7C0F' : '#22C55E',
+                  shape: 'rect',
+                  rot: Math.random() * Math.PI,
+                  vRot: (Math.random() - 0.5) * 6,
+                });
+              }
+            }
+          } else {
+            terrainTrailTimerRef.current[t.id] = nextTerr;
+          }
+        }
       }
 
       for (let i = particlesRef.current.length - 1; i >= 0; i -= 1) {
@@ -774,7 +1488,7 @@ export function TankCanvas({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      ctx.fillStyle = '#EAE5DA';
+      ctx.fillStyle = activeThemeStyle.backdrop;
       ctx.fillRect(0, 0, viewW, viewH);
 
       const compactView = viewW < 720 || viewH < 460;
@@ -867,6 +1581,43 @@ export function TankCanvas({
         ctx.drawImage(floorCacheRef.current, 0, 0);
       }
 
+      // Live shimmering ripple animation over flooded water patches and boost pads
+      if (renderWorld.maze.zones && renderWorld.maze.zones.length > 0) {
+        for (let i = 0; i < renderWorld.maze.zones.length; i += 1) {
+          const z = renderWorld.maze.zones[i];
+          const zr = z.radius ?? Math.min(z.w, z.h) * 0.5;
+          if (z.kind === 'water') {
+            const wavePhase = ((timeSec * 0.45 + i * 0.37) % 1);
+            ctx.save();
+            ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
+            ctx.lineWidth = 1.4;
+            ctx.globalAlpha = (1 - wavePhase) * 0.48;
+            ctx.beginPath();
+            ctx.ellipse(
+              z.x,
+              z.y,
+              zr * (0.16 + wavePhase * 0.46),
+              zr * (0.11 + wavePhase * 0.3),
+              0,
+              0,
+              Math.PI * 2
+            );
+            ctx.stroke();
+            ctx.restore();
+          } else if (z.kind === 'boost') {
+            const pulse = (timeSec * 1.4 + i * 0.25) % 1;
+            ctx.save();
+            ctx.strokeStyle = '#22D3EE';
+            ctx.lineWidth = 2;
+            ctx.globalAlpha = (1 - pulse) * 0.65;
+            ctx.beginPath();
+            ctx.arc(z.x, z.y, zr * (0.4 + pulse * 0.58), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
       // Draw Control Zone (Chiếm Điểm) on the arena floor
       if (renderWorld.controlZone) {
         const cz = renderWorld.controlZone;
@@ -932,16 +1683,46 @@ export function TankCanvas({
       for (let i = 0; i < renderWorld.powerUps.length; i += 1) {
         const pu = renderWorld.powerUps[i];
         const meta = POWERUP_LABELS[pu.type];
-        const bob = Math.sin(pu.bobPhase) * 2;
+        const isCyberMini =
+          pu.type === 'EMP' || pu.type === 'TELEPORT' || pu.type === 'OVERDRIVE';
+        const bob = Math.sin(pu.bobPhase) * (isCyberMini ? 2.6 : 2);
         ctx.save();
         ctx.translate(pu.x, pu.y + bob);
+
+        if (isCyberMini) {
+          // Exclusive compact glowing Cyberpunk mini-box
+          ctx.shadowColor = meta.color;
+          ctx.shadowBlur = 10 + Math.sin(timeSec * 6 + i) * 3;
+          ctx.fillStyle = '#0F172A';
+          ctx.strokeStyle = meta.color;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.roundRect(-13, -13, 26, 26, 5);
+          ctx.fill();
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+
+          // Mini corner LEDs
+          ctx.fillStyle = meta.color;
+          ctx.fillRect(-10.5, -10.5, 2.2, 2.2);
+          ctx.fillRect(8.3, -10.5, 2.2, 2.2);
+          ctx.fillRect(-10.5, 8.3, 2.2, 2.2);
+          ctx.fillRect(8.3, 8.3, 2.2, 2.2);
+
+          ctx.save();
+          ctx.scale(1.0, 1.0);
+          drawPowerUpCanvasIcon(ctx, pu.type, meta.color);
+          ctx.restore();
+          ctx.restore();
+          continue;
+        }
 
         ctx.fillStyle = 'rgba(28, 32, 38, 0.16)';
         ctx.beginPath();
         ctx.roundRect(-15, -13, 32, 32, 6);
         ctx.fill();
 
-        ctx.fillStyle = '#FFFFFF';
+        ctx.fillStyle = activeTheme === 'cyberpunk' ? '#1E293B' : '#FFFFFF';
         ctx.strokeStyle = meta.color;
         ctx.lineWidth = 2.4;
         ctx.beginPath();
@@ -949,7 +1730,7 @@ export function TankCanvas({
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = 'rgba(28, 32, 38, 0.22)';
+        ctx.fillStyle = activeTheme === 'cyberpunk' ? 'rgba(255, 255, 255, 0.3)' : 'rgba(28, 32, 38, 0.22)';
         ctx.fillRect(-12.5, -12.5, 2.2, 2.2);
         ctx.fillRect(10.3, -12.5, 2.2, 2.2);
         ctx.fillRect(-12.5, 10.3, 2.2, 2.2);
@@ -1114,8 +1895,49 @@ export function TankCanvas({
         const pal = TANK_PALETTES[tank.color as TankColorId];
         const isSelf = focusId && tank.id === focusId;
 
+        const sink = Math.min(1, Math.max(0, tank.sandSink ?? 0));
+        if (currMode !== 'attract') {
+          if (sink >= 0.72 && !stuckAlertedRef.current[tank.id]) {
+            stuckAlertedRef.current[tank.id] = true;
+            calloutsRef.current.push({
+              x: tank.x,
+              y: tank.y - 24,
+              text: 'MẮC KẸT!',
+              color: '#92400E',
+              life: 1.05,
+              maxLife: 1.05,
+            });
+          } else if (sink < 0.35) {
+            stuckAlertedRef.current[tank.id] = false;
+          }
+        }
+
+        const isStraining = sink > 0.4 && (tank.vx * tank.vx + tank.vy * tank.vy > 4);
+        const jitterX = isStraining ? (Math.random() - 0.5) * 2.2 * sink : 0;
+        const jitterY = isStraining ? (Math.random() - 0.5) * 2.2 * sink : 0;
+
         ctx.save();
-        ctx.translate(tank.x, tank.y);
+        ctx.translate(tank.x + jitterX, tank.y + jitterY);
+
+        if (sink > 0.05) {
+          // Recessed churning quicksand pit underneath the sinking tank
+          ctx.save();
+          ctx.fillStyle = `rgba(122, 68, 22, ${0.28 + sink * 0.42})`;
+          ctx.beginPath();
+          ctx.ellipse(0, 2, TANK_RADIUS + 5 + sink * 4, TANK_RADIUS + 3 + sink * 2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          if (sink > 0.42) {
+            ctx.rotate(timeSec * 0.9);
+            ctx.strokeStyle = `rgba(216, 164, 88, ${0.42 + sink * 0.32})`;
+            ctx.lineWidth = 2;
+            ctx.setLineDash([6, 6]);
+            ctx.beginPath();
+            ctx.arc(0, 0, TANK_RADIUS + 3.5 + sink * 2.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.restore();
+        }
 
         if (tank.team && (renderWorld.gameMode === 'ctf' || renderWorld.gameMode === 'tdm')) {
           ctx.strokeStyle = tank.team === 'red' ? '#D93829' : '#2563EB';
@@ -1164,6 +1986,24 @@ export function TankCanvas({
           ctx.restore();
         }
 
+        ctx.save();
+        if (tank.onThrone) {
+          // Royal golden spotlight & elevated scale so the king visibly sits above the arena
+          const halo = ctx.createRadialGradient(0, -6, 6, 0, -6, 46);
+          halo.addColorStop(0, 'rgba(254, 240, 138, 0.58)');
+          halo.addColorStop(1, 'rgba(250, 204, 21, 0)');
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(0, -6, 46, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.translate(0, -8);
+          ctx.scale(1.18, 1.18);
+        } else if (sink > 0.04) {
+          // Slightly shrink tank into the ground as it sinks into quicksand
+          const sinkScale = 1 - sink * 0.18;
+          ctx.scale(sinkScale, sinkScale);
+          ctx.translate(0, sink * 2.2);
+        }
         ctx.rotate(tank.angle);
         if ((tank.speedTimer ?? 0) > 0) {
           ctx.save();
@@ -1184,15 +2024,40 @@ export function TankCanvas({
         drawTankVehicle(ctx, tank.skinId ?? 'classic', pal, tank.recoil, tank.activePowerUp, timeSec);
         ctx.restore();
 
+        if (tank.onThrone) {
+          drawRoyalCrown(ctx, 0, -28, 0.92, timeSec);
+        }
+
+        if (sink > 0.18) {
+          // Sand creeping up over the tank's lower treads
+          ctx.fillStyle = `rgba(176, 114, 44, ${Math.min(0.86, 0.25 + sink * 0.62)})`;
+          ctx.beginPath();
+          ctx.ellipse(0, TANK_RADIUS * 0.45, TANK_RADIUS * (0.95 + sink * 0.12), 4 + sink * 6.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
         if (currMode !== 'attract') {
           ctx.save();
-          ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+          ctx.font = tank.onThrone
+            ? '800 10px "Plus Jakarta Sans", sans-serif'
+            : '600 11px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillStyle = 'rgba(247, 244, 237, 0.82)';
-          const tw = ctx.measureText(tank.name).width;
-          ctx.fillRect(tank.x - tw / 2 - 4, tank.y - 31, tw + 8, 13);
-          ctx.fillStyle = '#1C2026';
-          ctx.fillText(tank.name, tank.x, tank.y - 21);
+          const label = tank.onThrone ? `CÂN HẾT · ${tank.name}` : tank.name;
+          const labelY = tank.onThrone ? tank.y - 46 : tank.y - 21;
+          ctx.fillStyle = tank.onThrone
+            ? 'rgba(120, 53, 15, 0.92)'
+            : activeTheme === 'cyberpunk'
+              ? 'rgba(15, 23, 42, 0.85)'
+              : 'rgba(247, 244, 237, 0.82)';
+          const tw = ctx.measureText(label).width;
+          ctx.fillRect(tank.x - tw / 2 - 5, labelY - 10, tw + 10, 14);
+          ctx.fillStyle = tank.onThrone
+            ? '#FEF08A'
+            : activeTheme === 'cyberpunk'
+              ? '#E2E8F0'
+              : '#1C2026';
+          ctx.fillText(label, tank.x, labelY);
           ctx.restore();
         }
       }
@@ -1236,6 +2101,42 @@ export function TankCanvas({
         }
       }
 
+      // Overhead passable swamp tree canopies (tanks can drive underneath and hide!)
+      if (renderWorld.maze.bushes && renderWorld.maze.bushes.length > 0) {
+        const selfTank = focusId
+          ? renderWorld.tanks.find((tk) => tk.id === focusId && tk.alive)
+          : renderWorld.tanks.find((tk) => !tk.isBot && tk.alive);
+        for (let i = 0; i < renderWorld.maze.bushes.length; i += 1) {
+          const b = renderWorld.maze.bushes[i];
+          const isHoriz = b.w >= b.h;
+          const selfInside =
+            selfTank !== undefined &&
+            selfTank.x >= b.x - 18 &&
+            selfTank.x <= b.x + b.w + 18 &&
+            selfTank.y >= b.y - 18 &&
+            selfTank.y <= b.y + b.h + 18;
+          ctx.save();
+          ctx.globalAlpha = selfInside ? 0.38 : 0.94;
+          const count = 4;
+          for (let k = 0; k < count; k += 1) {
+            const tPos = (k + 0.5) / count;
+            const sway = Math.sin(timeSec * 1.9 + i * 1.3 + k) * 1.2;
+            const cx = isHoriz ? b.x + b.w * tPos : b.x + b.w * 0.5 + sway;
+            const cy = isHoriz ? b.y + b.h * 0.5 + sway : b.y + b.h * tPos;
+            const r = 13 + ((i + k) % 2) * 2.5;
+            ctx.fillStyle = k % 2 === 0 ? '#2F5D28' : '#3E7333';
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = k % 2 === 0 ? '#4E8C3B' : '#65A30D';
+            ctx.beginPath();
+            ctx.arc(cx - 2.5, cy - 2.5, r * 0.62, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+
       for (let i = 0; i < calloutsRef.current.length; i += 1) {
         const c = calloutsRef.current[i];
         const alpha = clamp01(c.life / 0.4);
@@ -1249,6 +2150,32 @@ export function TankCanvas({
       }
 
       ctx.restore();
+
+      // Subtle fading biome label when a special themed round starts
+      if (biomeBannerRef.current && currMode !== 'attract') {
+        const b = biomeBannerRef.current;
+        const alpha = b.life > 0.6 ? 1 : clamp01(b.life / 0.6);
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.globalAlpha = alpha * 0.94;
+        ctx.font = '700 12px "Chakra Petch", sans-serif';
+        const tw = ctx.measureText(b.text).width;
+        const bw = tw + 26;
+        const bh = 28;
+        const bx = (viewW - bw) / 2;
+        const by = compactView ? 48 : 66;
+        ctx.fillStyle = '#FAF8F4';
+        ctx.strokeStyle = b.color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 8);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = b.color;
+        ctx.textAlign = 'center';
+        ctx.fillText(b.text, viewW / 2, by + 18);
+        ctx.restore();
+      }
     };
 
     rafId = requestAnimationFrame(tick);
@@ -1460,8 +2387,70 @@ function drawPowerUpCanvasIcon(
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+  } else if (type === 'EMP') {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.8, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(0, 0, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (type === 'TELEPORT') {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(6.5, 0);
+    ctx.lineTo(0, 8);
+    ctx.lineTo(-6.5, 0);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fillStyle = '#F0ABFC';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (type === 'OVERDRIVE') {
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(0, -8.2);
+    ctx.lineTo(2.4, -2.2);
+    ctx.lineTo(8.2, -2.2);
+    ctx.lineTo(3.4, 1.6);
+    ctx.lineTo(5.2, 7.6);
+    ctx.lineTo(0, 4);
+    ctx.lineTo(-5.2, 7.6);
+    ctx.lineTo(-3.4, 1.6);
+    ctx.lineTo(-8.2, -2.2);
+    ctx.lineTo(-2.4, -2.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
   }
   ctx.restore();
+}
+
+function traceSmoothClosedPath(
+  ctx: CanvasRenderingContext2D,
+  pts: OrganicPoint[]
+): void {
+  if (pts.length < 3) return;
+  const last = pts[pts.length - 1];
+  const first = pts[0];
+  ctx.beginPath();
+  ctx.moveTo((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
+  for (let i = 0; i < pts.length; i += 1) {
+    const curr = pts[i];
+    const next = pts[(i + 1) % pts.length];
+    ctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) * 0.5, (curr.y + next.y) * 0.5);
+  }
+  ctx.closePath();
 }
 
 function clamp01(v: number): number {

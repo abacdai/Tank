@@ -374,7 +374,18 @@ export const TANK_SKINS: TankSkinMeta[] = [
   { id: 'zeppelin_air', name: 'Khí Cầu Zeppelin', category: 'machine', effectLabel: 'Khói động cơ tầng mây', bulletLabel: 'Bom khí cầu bạc', killLabel: 'Nổ khinh khí cầu bạc', soundProfile: 'jet' },
 ];
 
-export type PowerUpType = 'LASER' | 'TRIPLE' | 'MISSILE' | 'GATLING' | 'SHIELD' | 'MINE' | 'PHASE_BOMB' | 'SPEED';
+export type PowerUpType =
+  | 'LASER'
+  | 'TRIPLE'
+  | 'MISSILE'
+  | 'GATLING'
+  | 'SHIELD'
+  | 'MINE'
+  | 'PHASE_BOMB'
+  | 'SPEED'
+  | 'EMP'
+  | 'TELEPORT'
+  | 'OVERDRIVE';
 
 export interface WallRect {
   x: number;
@@ -388,6 +399,37 @@ export interface MazePoint {
   y: number;
 }
 
+export type MazeThemeId =
+  | 'classic'
+  | 'desert'
+  | 'swamp'
+  | 'ice'
+  | 'factory'
+  | 'cyberpunk'
+  | 'throne';
+export type MazeThemeSelection = 'random' | MazeThemeId;
+export type TerrainZoneKind = 'sand' | 'water' | 'ice' | 'boost';
+
+export const MAZE_THEME_OPTIONS: Array<{ id: MazeThemeSelection; label: string }> = [
+  { id: 'random', label: 'Ngẫu nhiên (15% hiếm)' },
+  { id: 'classic', label: 'Cơ bản' },
+  { id: 'cyberpunk', label: 'Cyberpunk' },
+  { id: 'desert', label: 'Sa mạc' },
+  { id: 'swamp', label: 'Đầm lầy' },
+  { id: 'ice', label: 'Băng tuyết' },
+  { id: 'factory', label: 'Trạm năng lượng' },
+  { id: 'throne', label: 'Ngai vàng (CÂN HẾT)' },
+];
+
+export interface TerrainZone {
+  kind: TerrainZoneKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  radius?: number;
+}
+
 export interface MazeData {
   cols: number;
   rows: number;
@@ -399,6 +441,9 @@ export interface MazeData {
   vWalls: boolean[][];
   walls: WallRect[];
   polygonBoundary?: MazePoint[];
+  theme?: MazeThemeId;
+  zones?: TerrainZone[];
+  bushes?: WallRect[];
 }
 
 export interface TankState {
@@ -426,6 +471,9 @@ export interface TankState {
   recoil: number;
   invulnerableTimer: number;
   speedTimer?: number;
+  sandSink?: number;
+  onThrone?: boolean;
+  roundKills?: number;
 }
 
 export type BulletKind = 'standard' | 'triple' | 'gatling' | 'missile' | 'mine' | 'phase_bomb';
@@ -507,6 +555,7 @@ export interface MatchConfig {
   friendlyFire: boolean;
   mazeScale: 'compact' | 'standard' | 'large';
   gameMode?: GameModeId;
+  mapTheme?: MazeThemeSelection;
 }
 
 export interface ControlZoneState {
@@ -552,6 +601,8 @@ export interface GameWorldState {
   roundWinnerName: string | null;
   matchWinnerId: string | null;
   matchWinnerName: string | null;
+  throneTankId?: string | null;
+  pendingThroneTankId?: string | null;
 }
 
 export interface RoomPlayerInfo {
@@ -577,6 +628,7 @@ export interface RoomSummary {
   phase: MatchPhase;
   targetScore: number;
   mazeScale?: MatchConfig['mazeScale'];
+  mapTheme?: MazeThemeSelection;
   players: RoomPlayerInfo[];
   sourceUrl?: string;
   isExternalPeer?: boolean;

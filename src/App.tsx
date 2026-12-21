@@ -10,7 +10,6 @@ import {
   Pencil,
   Play,
   RotateCcw,
-  Trophy,
   Users,
   Volume2,
   VolumeX,
@@ -24,20 +23,31 @@ import type {
   GameWorldState,
   LocalDiscoveryPeer,
   MatchConfig,
+  MazeThemeSelection,
   NetworkInfoResponse,
-  PowerUpType,
   RoomSummary,
   ServerMessage,
   TankSkinId,
 } from './shared/gameTypes.ts';
-import { AVATAR_LIST, GAME_MODE_LABELS, TANK_PALETTES, TANK_SKINS } from './shared/gameTypes.ts';
+import {
+  AVATAR_LIST,
+  GAME_MODE_LABELS,
+  MAZE_THEME_OPTIONS,
+  TANK_SKINS,
+} from './shared/gameTypes.ts';
 import { createWorld } from './shared/tankEngine.ts';
 import { HotspotLobby } from './components/HotspotLobby.tsx';
+import {
+  LocalMultiModal,
+  type LocalMultiPlayerConfig,
+} from './components/LocalMultiModal.tsx';
 import { PlayerAvatar } from './components/PlayerAvatar.tsx';
 import { SkinShopModal } from './components/SkinShopModal.tsx';
 import { TankCanvas, type NetCanvasStats } from './components/TankCanvas.tsx';
-import { MrThankLogo, TankIcon } from './components/TankIcon.tsx';
+import { MrThankLogo } from './components/TankIcon.tsx';
+import { TankSkinBadge } from './components/TankSkinBadge.tsx';
 import { TouchControls } from './components/TouchControls.tsx';
+import { VictoryTributeModal } from './components/VictoryTributeModal.tsx';
 import { WelcomeModal } from './components/WelcomeModal.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
@@ -59,24 +69,57 @@ const EMPTY_INPUT: ClientInputState = {
   joyY: 0,
 };
 
-const WEAPON_VI_NAME: Record<PowerUpType, string> = {
-  LASER: 'Laser',
-  TRIPLE: 'Đạn 3',
-  MISSILE: 'Tên lửa',
-  GATLING: 'Súng máy',
-  SHIELD: 'Khiên',
-  MINE: 'Mìn',
-  PHASE_BOMB: 'Bom xuyên',
-  SPEED: 'Tăng tốc',
-};
-
 export default function App() {
   const [screen, setScreen] = useState<ScreenMode>('TITLE_MENU');
   const [playMode, setPlayMode] = useState<PlayMode>('solo');
   const [soloBotCount, setSoloBotCount] = useState<number>(2);
+  const [selectedMapTheme, setSelectedMapTheme] = useState<MazeThemeSelection>('random');
+  const [mapSelectorUnlocked, setMapSelectorUnlocked] = useState(false);
+  const [showMapSelector, setShowMapSelector] = useState(false);
+  const [isHoldingLogo, setIsHoldingLogo] = useState(false);
+  const logoHoldTimerRef = useRef<number | null>(null);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(() => soundFx.isMuted());
   const [touchMode, setTouchMode] = useState(true);
+  const [showScoreHud, setShowScoreHud] = useState(false);
+  const scoreHudTimerRef = useRef<number | null>(null);
+  const prevRoundKeyRef = useRef<string>('');
+  const prevScoreSigRef = useRef<string>('');
+
+  const cancelLogoHold = useCallback(() => {
+    if (logoHoldTimerRef.current !== null) {
+      window.clearTimeout(logoHoldTimerRef.current);
+      logoHoldTimerRef.current = null;
+    }
+    setIsHoldingLogo(false);
+  }, []);
+
+  const startLogoHold = useCallback(() => {
+    if (logoHoldTimerRef.current !== null) {
+      window.clearTimeout(logoHoldTimerRef.current);
+    }
+    setIsHoldingLogo(true);
+    logoHoldTimerRef.current = window.setTimeout(() => {
+      logoHoldTimerRef.current = null;
+      setIsHoldingLogo(false);
+      setMapSelectorUnlocked(true);
+      setShowMapSelector(true);
+      soundFx.playPickup('OVERDRIVE');
+      try {
+        navigator.vibrate?.(35);
+      } catch {
+        // ignore vibration unsupported
+      }
+    }, 650);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (logoHoldTimerRef.current !== null) {
+        window.clearTimeout(logoHoldTimerRef.current);
+      }
+    };
+  }, []);
 
   // Player profile & cosmetic skin persisted locally
   const [playerName, setPlayerName] = useState<string>(() => {
@@ -120,9 +163,55 @@ export default function App() {
   });
 
   const [showSkinShop, setShowSkinShop] = useState(false);
+  const [showLocalMultiModal, setShowLocalMultiModal] = useState(false);
+  const [editingLocalPlayerIdx, setEditingLocalPlayerIdx] = useState<number | null>(null);
+  const [localPlayerCount, setLocalPlayerCount] = useState<2 | 3 | 4>(2);
+  const [localPlayers, setLocalPlayers] = useState<LocalMultiPlayerConfig[]>(() => [
+    {
+      id: 'p1',
+      name: (() => {
+        try {
+          return localStorage.getItem('mr_thank_player_name') || 'Người chơi 1';
+        } catch {
+          return 'Người chơi 1';
+        }
+      })(),
+      color: 'crimson',
+      team: 'red',
+      skinId: (() => {
+        try {
+          return (localStorage.getItem('mr_thank_skin_id') as TankSkinId) || 'classic';
+        } catch {
+          return 'classic';
+        }
+      })(),
+    },
+    { id: 'p2', name: 'Người chơi 2', color: 'cobalt', team: 'blue', skinId: 'golden_tank' },
+    { id: 'p3', name: 'Người chơi 3', color: 'emerald', team: 'red', skinId: 'camo_tank' },
+    { id: 'p4', name: 'Người chơi 4', color: 'amber', team: 'blue', skinId: 'f1' },
+  ]);
+  const [localMultiConfig, setLocalMultiConfig] = useState<MatchConfig>({
+    targetScore: 5,
+    powerUpsEnabled: true,
+    friendlyFire: true,
+    mazeScale: 'standard',
+    gameMode: 'classic',
+  });
+
+  const handleUpdateLocalPlayer = useCallback(
+    (idx: number, patch: Partial<LocalMultiPlayerConfig>) => {
+      setLocalPlayers((prev) =>
+        prev.map((p, i) => (i === idx ? { ...p, ...patch } : p))
+      );
+    },
+    []
+  );
 
   const handlePlayerNameChange = useCallback((name: string) => {
     setPlayerName(name);
+    setLocalPlayers((prev) =>
+      prev.map((p, i) => (i === 0 ? { ...p, name } : p))
+    );
     try {
       localStorage.setItem('mr_thank_player_name', name);
     } catch {
@@ -133,6 +222,9 @@ export default function App() {
   const handleCompleteOnboarding = useCallback((name: string, nextAvatar: AvatarId) => {
     setPlayerName(name);
     setAvatarId(nextAvatar);
+    setLocalPlayers((prev) =>
+      prev.map((p, i) => (i === 0 ? { ...p, name } : p))
+    );
     setOnboarded(true);
     setShowWelcome(false);
     try {
@@ -146,6 +238,9 @@ export default function App() {
 
   const handleSelectSkin = useCallback((nextSkin: TankSkinId) => {
     setSkinId(nextSkin);
+    setLocalPlayers((prev) =>
+      prev.map((p, i) => (i === 0 ? { ...p, skinId: nextSkin } : p))
+    );
     try {
       localStorage.setItem('mr_thank_skin_id', nextSkin);
     } catch {
@@ -159,8 +254,12 @@ export default function App() {
   const localInputsRef = useRef<Record<string, ClientInputState>>({});
   const keyInputP1Ref = useRef<ClientInputState>({ ...EMPTY_INPUT });
   const keyInputP2Ref = useRef<ClientInputState>({ ...EMPTY_INPUT });
+  const keyInputP3Ref = useRef<ClientInputState>({ ...EMPTY_INPUT });
+  const keyInputP4Ref = useRef<ClientInputState>({ ...EMPTY_INPUT });
   const touchInputRef = useRef<ClientInputState>({ ...EMPTY_INPUT });
   const touchInputP2Ref = useRef<ClientInputState>({ ...EMPTY_INPUT });
+  const touchInputP3Ref = useRef<ClientInputState>({ ...EMPTY_INPUT });
+  const touchInputP4Ref = useRef<ClientInputState>({ ...EMPTY_INPUT });
 
   // Throttled HUD mirror of world state
   const [hudWorld, setHudWorld] = useState<GameWorldState | null>(null);
@@ -270,7 +369,13 @@ export default function App() {
         { id: 'at_2', name: 'Xanh', color: 'cobalt', skinId: 'lamborghini', isBot: true, botDifficulty: 'hard' },
         { id: 'at_3', name: 'Lục', color: 'emerald', skinId: 'santa', isBot: true, botDifficulty: 'normal' },
       ],
-      { targetScore: 99, powerUpsEnabled: true, friendlyFire: true, mazeScale: 'standard' },
+      {
+        targetScore: 99,
+        powerUpsEnabled: true,
+        friendlyFire: true,
+        mazeScale: 'standard',
+        mapTheme: 'classic',
+      },
       1
     );
     worldRef.current = attract;
@@ -613,6 +718,7 @@ export default function App() {
           powerUpsEnabled: true,
           friendlyFire: true,
           mazeScale: botCount >= 3 ? 'large' : 'standard',
+          mapTheme: selectedMapTheme,
         },
         1
       );
@@ -626,41 +732,49 @@ export default function App() {
       setPaused(false);
       setScreen('PLAYING');
     },
-    [soloBotCount, playerName, avatarId, skinId]
+    [soloBotCount, selectedMapTheme, playerName, avatarId, skinId]
   );
 
-  // Start 2-Player Same-Keyboard Match
-  const startDuel2PMatch = useCallback(() => {
+  // Start 2-4 Player Same-Device Match
+  const startLocalMultiMatch = useCallback(() => {
+    const activePlayers = localPlayers.slice(0, localPlayerCount);
+    const activeMode = localMultiConfig.gameMode ?? 'classic';
+    const isTeamMode = activeMode === 'ctf' || activeMode === 'tdm';
+    const seeds = activePlayers.map((p, idx) => ({
+      id: p.id,
+      name: p.name.trim() || `Người chơi ${idx + 1}`,
+      color: p.color,
+      team: isTeamMode ? p.team : undefined,
+      avatarId: idx === 0 ? avatarId : undefined,
+      skinId: p.skinId,
+      isBot: false,
+    }));
     const world = createWorld(
-      [
-        {
-          id: 'p1',
-          name: playerName.trim() || 'Người chơi 1',
-          color: 'crimson',
-          avatarId,
-          skinId,
-          isBot: false,
-        },
-        { id: 'p2', name: 'Người chơi 2', color: 'cobalt', isBot: false },
-      ],
+      seeds,
       {
-        targetScore: 5,
-        powerUpsEnabled: true,
-        friendlyFire: true,
-        mazeScale: 'standard',
+        ...localMultiConfig,
+        mapTheme: localMultiConfig.mapTheme ?? selectedMapTheme,
       },
       1
     );
     worldRef.current = world;
     eventQueueRef.current = [];
     localInputsRef.current = {};
+    keyInputP1Ref.current = { ...EMPTY_INPUT };
+    keyInputP2Ref.current = { ...EMPTY_INPUT };
+    keyInputP3Ref.current = { ...EMPTY_INPUT };
+    keyInputP4Ref.current = { ...EMPTY_INPUT };
     touchInputRef.current = { ...EMPTY_INPUT };
     touchInputP2Ref.current = { ...EMPTY_INPUT };
+    touchInputP3Ref.current = { ...EMPTY_INPUT };
+    touchInputP4Ref.current = { ...EMPTY_INPUT };
     setHudWorld(world);
     setPlayMode('duel2p');
+    setShowLocalMultiModal(false);
+    setEditingLocalPlayerIdx(null);
     setPaused(false);
     setScreen('PLAYING');
-  }, [playerName, avatarId, skinId]);
+  }, [localPlayers, localPlayerCount, localMultiConfig, selectedMapTheme, avatarId]);
 
   const session = useRef<P2PClient | null>(null);
   const [p2pError, setP2PError] = useState('');
@@ -707,7 +821,9 @@ export default function App() {
           snapshotBufferRef.current?.push(world, frame.time, performance.now(), frame.ack);
           predictorRef.current?.reconcile(world, client.id, frame.ack[client.id]);
         }
-        const hudSig = `${frame.type}|${world.roundNumber}|${world.phase}|${world.tanks
+        const hudSig = `${frame.type}|${world.roundNumber}|${world.phase}|${
+          world.teamScores ? `${world.teamScores.red}:${world.teamScores.blue}` : ''
+        }|${world.tanks
           .map(
             (t) =>
               `${t.id}:${t.score}:${t.alive ? 1 : 0}:${t.activePowerUp ?? ''}:${t.hasShield ? 1 : 0}:${(t.speedTimer ?? 0) > 0 ? 1 : 0}`
@@ -795,10 +911,30 @@ export default function App() {
         joyX: touchInputP2Ref.current.joyX ?? 0,
         joyY: touchInputP2Ref.current.joyY ?? 0,
       };
-      localInputsRef.current = {
-        p1,
-        p2,
-      };
+      const merged: Record<string, ClientInputState> = { p1, p2 };
+      if (localPlayerCount >= 3) {
+        merged.p3 = {
+          up: keyInputP3Ref.current.up || touchInputP3Ref.current.up,
+          down: keyInputP3Ref.current.down || touchInputP3Ref.current.down,
+          left: keyInputP3Ref.current.left || touchInputP3Ref.current.left,
+          right: keyInputP3Ref.current.right || touchInputP3Ref.current.right,
+          fire: keyInputP3Ref.current.fire || touchInputP3Ref.current.fire,
+          joyX: touchInputP3Ref.current.joyX ?? 0,
+          joyY: touchInputP3Ref.current.joyY ?? 0,
+        };
+      }
+      if (localPlayerCount >= 4) {
+        merged.p4 = {
+          up: keyInputP4Ref.current.up || touchInputP4Ref.current.up,
+          down: keyInputP4Ref.current.down || touchInputP4Ref.current.down,
+          left: keyInputP4Ref.current.left || touchInputP4Ref.current.left,
+          right: keyInputP4Ref.current.right || touchInputP4Ref.current.right,
+          fire: keyInputP4Ref.current.fire || touchInputP4Ref.current.fire,
+          joyX: touchInputP4Ref.current.joyX ?? 0,
+          joyY: touchInputP4Ref.current.joyY ?? 0,
+        };
+      }
+      localInputsRef.current = merged;
     } else if (playMode === 'lan' || playMode === 'p2p') {
       p1.up = p1.up || keyInputP2Ref.current.up;
       p1.down = p1.down || keyInputP2Ref.current.down;
@@ -840,7 +976,7 @@ export default function App() {
         sendWs({ type: 'input:update', input: p1, seq: seqRef.current });
       }
     }
-  }, [playMode, sendWs]);
+  }, [playMode, localPlayerCount, sendWs]);
 
   // 30Hz LAN input keepalive while holding keys/joystick (+ trailing idle packets for packet-loss safety)
   useEffect(() => {
@@ -902,6 +1038,8 @@ export default function App() {
           screen === 'TITLE_MENU' &&
           !showWelcome &&
           !showSkinShop &&
+          !showLocalMultiModal &&
+          editingLocalPlayerIdx === null &&
           (e.code === 'Enter' || e.code === 'Space')
         ) {
           e.preventDefault();
@@ -923,6 +1061,18 @@ export default function App() {
       const setP2 = (key: BooleanInputKey) => {
         if (keyInputP2Ref.current[key] !== isDown) {
           keyInputP2Ref.current[key] = isDown;
+          changed = true;
+        }
+      };
+      const setP3 = (key: BooleanInputKey) => {
+        if (keyInputP3Ref.current[key] !== isDown) {
+          keyInputP3Ref.current[key] = isDown;
+          changed = true;
+        }
+      };
+      const setP4 = (key: BooleanInputKey) => {
+        if (keyInputP4Ref.current[key] !== isDown) {
+          keyInputP4Ref.current[key] = isDown;
           changed = true;
         }
       };
@@ -964,6 +1114,38 @@ export default function App() {
         case 'Slash':
           setP2('fire');
           break;
+        case 'KeyI':
+          setP3('up');
+          break;
+        case 'KeyK':
+          setP3('down');
+          break;
+        case 'KeyJ':
+          setP3('left');
+          break;
+        case 'KeyL':
+          setP3('right');
+          break;
+        case 'KeyO':
+        case 'KeyU':
+          setP3('fire');
+          break;
+        case 'KeyT':
+          setP4('up');
+          break;
+        case 'KeyG':
+          setP4('down');
+          break;
+        case 'KeyF':
+          setP4('left');
+          break;
+        case 'KeyH':
+          setP4('right');
+          break;
+        case 'KeyY':
+        case 'KeyR':
+          setP4('fire');
+          break;
       }
 
       if (changed) {
@@ -976,8 +1158,12 @@ export default function App() {
     const onBlur = () => {
       keyInputP1Ref.current = { ...EMPTY_INPUT };
       keyInputP2Ref.current = { ...EMPTY_INPUT };
+      keyInputP3Ref.current = { ...EMPTY_INPUT };
+      keyInputP4Ref.current = { ...EMPTY_INPUT };
       touchInputRef.current = { ...EMPTY_INPUT };
       touchInputP2Ref.current = { ...EMPTY_INPUT };
+      touchInputP3Ref.current = { ...EMPTY_INPUT };
+      touchInputP4Ref.current = { ...EMPTY_INPUT };
       syncMergedInputs();
     };
 
@@ -989,7 +1175,16 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [screen, paused, showWelcome, showSkinShop, startSoloMatch, syncMergedInputs]);
+  }, [
+    screen,
+    paused,
+    showWelcome,
+    showSkinShop,
+    showLocalMultiModal,
+    editingLocalPlayerIdx,
+    startSoloMatch,
+    syncMergedInputs,
+  ]);
 
   const handleTouchInputChange = useCallback(
     (next: ClientInputState) => {
@@ -1002,6 +1197,22 @@ export default function App() {
   const handleTouchP2InputChange = useCallback(
     (next: ClientInputState) => {
       touchInputP2Ref.current = next;
+      syncMergedInputs();
+    },
+    [syncMergedInputs]
+  );
+
+  const handleTouchP3InputChange = useCallback(
+    (next: ClientInputState) => {
+      touchInputP3Ref.current = next;
+      syncMergedInputs();
+    },
+    [syncMergedInputs]
+  );
+
+  const handleTouchP4InputChange = useCallback(
+    (next: ClientInputState) => {
+      touchInputP4Ref.current = next;
       syncMergedInputs();
     },
     [syncMergedInputs]
@@ -1048,6 +1259,100 @@ export default function App() {
   const focusTankId = p2p ? p2p.id : playMode === 'lan' ? myPlayerId : playMode === 'solo' ? 'p1' : null;
 
   const activeSkinMeta = TANK_SKINS.find((s) => s.id === skinId) ?? TANK_SKINS[0];
+  const isLocalTopCornersMode = playMode === 'duel2p' && localPlayerCount >= 3;
+  const isCompactTopBar = isLocalTopCornersMode && touchMode;
+
+  // Auto-hide minimal scoreboard: only show briefly at round start, when someone scores, and during ROUND_END
+  useEffect(() => {
+    const clearTimer = () => {
+      if (scoreHudTimerRef.current !== null) {
+        window.clearTimeout(scoreHudTimerRef.current);
+        scoreHudTimerRef.current = null;
+      }
+    };
+
+    if (screen !== 'PLAYING' || !hudWorld) {
+      clearTimer();
+      prevRoundKeyRef.current = '';
+      prevScoreSigRef.current = '';
+      setShowScoreHud(false);
+      return;
+    }
+
+    const roundKey = `${playMode}:${hudWorld.roundNumber}`;
+    const scoreSig = hudWorld.teamScores
+      ? `T:${hudWorld.teamScores.red}:${hudWorld.teamScores.blue}`
+      : hudWorld.tanks.map((t) => `${t.id}:${t.score}`).join(',');
+
+    const flashScoreboard = () => {
+      clearTimer();
+      setShowScoreHud(true);
+      scoreHudTimerRef.current = window.setTimeout(() => {
+        scoreHudTimerRef.current = null;
+        setShowScoreHud(false);
+      }, 3000);
+    };
+
+    if (hudWorld.phase === 'ROUND_END') {
+      clearTimer();
+      setShowScoreHud(true);
+      prevRoundKeyRef.current = roundKey;
+      prevScoreSigRef.current = scoreSig;
+      return;
+    }
+
+    if (hudWorld.phase === 'MATCH_END') {
+      clearTimer();
+      setShowScoreHud(false);
+      return;
+    }
+
+    if (prevRoundKeyRef.current !== roundKey || prevScoreSigRef.current !== scoreSig) {
+      prevRoundKeyRef.current = roundKey;
+      prevScoreSigRef.current = scoreSig;
+      flashScoreboard();
+    }
+  }, [screen, playMode, hudWorld]);
+
+  useEffect(() => {
+    return () => {
+      if (scoreHudTimerRef.current !== null) {
+        window.clearTimeout(scoreHudTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scoreboardVisible = showScoreHud || hudWorld?.phase === 'ROUND_END';
+
+  const scorePillsContent = hudWorld?.teamScores ? (
+    <div className="flex items-center gap-2 rounded-full border border-[#1C2026]/15 bg-[#FAF8F4]/95 px-3 py-1.5 shadow-md backdrop-blur-[2px]">
+      <span className="flex items-center gap-1.5 font-mono-tabular text-sm font-bold text-[#D93829] sm:text-base">
+        <span className="h-2.5 w-2.5 rounded-full bg-[#D93829]" />
+        {hudWorld.teamScores.red}
+      </span>
+      <span className="text-xs font-bold text-[#9CA3AF]">—</span>
+      <span className="flex items-center gap-1.5 font-mono-tabular text-sm font-bold text-[#2563EB] sm:text-base">
+        {hudWorld.teamScores.blue}
+        <span className="h-2.5 w-2.5 rounded-full bg-[#2563EB]" />
+      </span>
+    </div>
+  ) : (
+    hudWorld?.tanks.map((tank) => (
+      <div
+        key={tank.id}
+        className={`flex items-center gap-1.5 rounded-xl border px-2 py-1 shadow-md backdrop-blur-[2px] transition-opacity ${
+          tank.alive
+            ? 'border-[#1C2026]/15 bg-[#FAF8F4]/95'
+            : 'border-[#1C2026]/10 bg-[#FAF8F4]/75 opacity-60'
+        }`}
+      >
+        <TankSkinBadge skinId={tank.skinId ?? 'classic'} color={tank.color} size={32} />
+        <span className="font-mono-tabular pr-0.5 text-sm font-bold text-[#1C2026] sm:text-base">
+          {tank.score}
+        </span>
+      </div>
+    ))
+  );
 
   return (
     <div className="relative h-[100dvh] w-[100dvw] overflow-hidden bg-[#EAE5DA] text-[#1C2026]">
@@ -1064,10 +1369,28 @@ export default function App() {
 
           <div className="pointer-events-none relative z-10 flex h-full w-full items-center overflow-y-auto bg-gradient-to-r from-[#F4F1EA]/95 via-[#F4F1EA]/88 to-transparent p-4 sm:p-10 lg:p-16">
             <div className="pointer-events-auto my-auto flex w-full max-w-md flex-col">
-              <div className="flex items-center gap-3">
-                <MrThankLogo className="h-11 w-11 shrink-0 sm:h-13 sm:w-13" />
-                <h1 className="font-display text-3xl font-bold tracking-tight text-[#1C2026] sm:text-5xl">
-                  MR THANK
+              <div className="pt-8 sm:pt-12">
+                <h1 className="font-display select-none text-[38px] font-bold leading-none tracking-[0.05em] text-[#1C2026] sm:text-[54px]">
+                  <span className="relative inline-block">
+                    <button
+                      type="button"
+                      onPointerDown={startLogoHold}
+                      onPointerUp={cancelLogoHold}
+                      onPointerLeave={cancelLogoHold}
+                      onPointerCancel={cancelLogoHold}
+                      onContextMenu={(e) => e.preventDefault()}
+                      aria-label="Mr Thank"
+                      className={`absolute -top-[0.62em] -left-[0.16em] z-10 origin-bottom cursor-pointer touch-none select-none transition-transform duration-150 focus:outline-none ${
+                        isHoldingLogo
+                          ? '-rotate-[14deg] scale-95'
+                          : '-rotate-[20deg] scale-100'
+                      }`}
+                    >
+                      <MrThankLogo className="h-[0.96em] w-auto max-w-none drop-shadow-[0_4px_3px_rgba(28,32,38,0.28)]" />
+                    </button>
+                    M
+                  </span>
+                  R THANK
                 </h1>
               </div>
 
@@ -1134,12 +1457,15 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={startDuel2PMatch}
+                  onClick={() => setShowLocalMultiModal(true)}
                   className="flex items-center gap-2.5 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-3.5 py-2.5 text-left text-[#1C2026] transition-colors hover:bg-white sm:gap-3 sm:px-4 sm:py-3.5"
                 >
                   <Users className="h-5 w-5 shrink-0 text-[#059669]" />
                   <span className="font-display text-sm font-bold">
-                    2 Người Cùng Máy
+                    Chơi Nhiều Người
+                  </span>
+                  <span className="ml-auto rounded-md bg-[#059669]/12 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#059669]">
+                    2–4P
                   </span>
                 </button>
 
@@ -1189,6 +1515,8 @@ export default function App() {
           connect={connectP2P}
           connectOfflineGuest={connectOfflineGuest}
           playerProfile={{ name: playerName, avatarId, skinId }}
+          allowMapSelection={mapSelectorUnlocked}
+          defaultMapTheme={selectedMapTheme}
         />
       )}
       {screen === 'HOTSPOT_LOBBY' && (
@@ -1222,6 +1550,8 @@ export default function App() {
             void fetchNetworkInfo();
             sendWs({ type: 'rooms:subscribe' });
           }}
+          allowMapSelection={mapSelectorUnlocked}
+          defaultMapTheme={selectedMapTheme}
         />
       )}
 
@@ -1249,152 +1579,77 @@ export default function App() {
             />
           </div>
 
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-2.5 pt-1.5 sm:gap-4 sm:px-6 sm:pt-3">
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5">
-              {hudWorld?.teamScores ? (
-                <>
-                  <div className="flex items-center gap-2 rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2.5 py-1 shadow-sm sm:px-3 sm:py-1.5">
-                    <span className="flex items-center gap-1.5 text-xs font-bold text-[#D93829] sm:text-sm">
-                      <span className="h-2.5 w-2.5 rounded-full bg-[#D93829]" />
-                      Đỏ
-                      <span className="font-mono-tabular text-sm sm:text-base">
-                        {hudWorld.teamScores.red}
-                      </span>
-                    </span>
-                    <span className="text-xs font-bold text-[#9CA3AF]">—</span>
-                    <span className="flex items-center gap-1.5 text-xs font-bold text-[#2563EB] sm:text-sm">
-                      <span className="font-mono-tabular text-sm sm:text-base">
-                        {hudWorld.teamScores.blue}
-                      </span>
-                      Xanh
-                      <span className="h-2.5 w-2.5 rounded-full bg-[#2563EB]" />
-                    </span>
-                  </div>
-                  {(() => {
-                    const selfTank = hudWorld.tanks.find((t) => t.id === (focusTankId ?? 'p1'));
-                    if (!selfTank) return null;
-                    return (
-                      <div className="flex items-center gap-1.5 rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2 py-1 text-[11px] font-semibold text-[#1C2026] shadow-sm sm:px-2.5 sm:py-1.5 sm:text-xs">
-                        {!selfTank.alive ? (
-                          <span className="text-[#D93829]">Đang hồi sinh...</span>
-                        ) : selfTank.activePowerUp ? (
-                          <span className="text-[#D97706]">
-                            {WEAPON_VI_NAME[selfTank.activePowerUp]}
-                          </span>
-                        ) : (selfTank.speedTimer ?? 0) > 0 ? (
-                          <span className="text-[#0891B2]">Tăng tốc</span>
-                        ) : selfTank.hasShield ? (
-                          <span className="text-[#059669]">Khiên</span>
-                        ) : (
-                          <span>Điểm: {selfTank.score}</span>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </>
-              ) : hudWorld && hudWorld.tanks.length > 4 ? (
-                [...hudWorld.tanks]
-                  .sort((a, b) => b.score - a.score)
-                  .map((tank) => {
-                    const pal = TANK_PALETTES[tank.color];
-                    const isSelf = focusTankId && tank.id === focusTankId;
-                    return (
-                      <div
-                        key={tank.id}
-                        className={`flex items-center gap-1 rounded-md border px-1.5 py-0.5 shadow-sm transition-opacity sm:px-2 sm:py-1 ${
-                          tank.alive
-                            ? isSelf
-                              ? 'border-[#1C2026] bg-white'
-                              : 'border-[#1C2026]/15 bg-[#FAF8F4]'
-                            : 'border-[#1C2026]/10 bg-[#FAF8F4]/70 opacity-60'
-                        }`}
-                      >
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: pal.body }}
-                        />
-                        <span className="max-w-[54px] truncate text-[10px] font-semibold text-[#1C2026] sm:max-w-[74px] sm:text-xs">
-                          {tank.name}
-                        </span>
-                        <span className="font-mono-tabular text-[11px] font-bold text-[#1C2026] sm:text-xs">
-                          {tank.score}
-                        </span>
-                      </div>
-                    );
-                  })
-              ) : (
-                hudWorld?.tanks.map((tank) => {
-                  const pal = TANK_PALETTES[tank.color];
-                  return (
-                    <div
-                      key={tank.id}
-                      className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 shadow-sm transition-opacity sm:gap-2 sm:px-2.5 sm:py-1.5 ${
-                        tank.alive
-                          ? 'border-[#1C2026]/15 bg-[#FAF8F4]'
-                          : 'border-[#1C2026]/10 bg-[#FAF8F4]/70 opacity-60'
-                      }`}
-                    >
-                      <TankIcon color={tank.color} size={20} />
-                      <div className="leading-tight">
-                        <p className="max-w-[72px] truncate text-[11px] font-semibold text-[#1C2026] sm:max-w-[90px] sm:text-xs">
-                          {tank.name}
-                        </p>
-                        <div className="flex items-center gap-1 text-[10px] text-[#6B7280] sm:text-[11px]">
-                          {tank.activePowerUp && (
-                            <span className="font-semibold" style={{ color: pal.body }}>
-                              {WEAPON_VI_NAME[tank.activePowerUp]}
-                            </span>
-                          )}
-                          {(tank.speedTimer ?? 0) > 0 && (
-                            <span className="font-semibold text-[#0891B2]">Tốc độ</span>
-                          )}
-                          {tank.hasShield && !tank.activePowerUp && (
-                            <span className="font-semibold text-[#059669]">Khiên</span>
-                          )}
-                          {!tank.alive && <span>Đã nổ</span>}
-                        </div>
-                      </div>
-                      <span className="font-mono-tabular pl-0.5 text-sm font-bold text-[#1C2026] sm:pl-1 sm:text-base">
-                        {tank.score}
-                      </span>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
-              {p2p && <P2PBadge session={p2p} />}
-              {playMode === 'lan' && pingMs !== null && (
-                <span
-                  className={`rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/90 px-2 py-1 font-mono-tabular text-[11px] font-bold sm:px-2.5 sm:py-1.5 sm:text-xs ${
-                    pingMs < 60
-                      ? 'text-[#059669]'
-                      : pingMs < 130
-                        ? 'text-[#D97706]'
-                        : 'text-[#D93829]'
-                  }`}
+          {isCompactTopBar ? (
+            <>
+              <div className="pointer-events-auto absolute left-1/2 top-2 z-40 flex -translate-x-1/2 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPaused((p) => !p)}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/95 text-[#1C2026] shadow-sm transition-colors hover:bg-white"
+                  aria-label="Tạm dừng"
+                  title="Tạm dừng (Esc)"
                 >
-                  {pingMs} ms
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setPaused((p) => !p)}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/95 text-[#1C2026] shadow-sm transition-colors hover:bg-white"
-                aria-label="Tạm dừng"
-                title="Tạm dừng (Esc)"
+                  <Pause className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div
+                className={`pointer-events-none absolute left-1/2 top-13 z-20 flex -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 transition-all duration-300 ${
+                  scoreboardVisible
+                    ? 'translate-y-0 opacity-100'
+                    : '-translate-y-2 opacity-0'
+                }`}
               >
-                <Pause className="h-4 w-4" />
-              </button>
+                {scorePillsContent}
+              </div>
+            </>
+          ) : (
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-2.5 pt-1.5 sm:gap-4 sm:px-6 sm:pt-3">
+              <div
+                className={`flex flex-wrap items-center gap-1.5 transition-all duration-300 sm:gap-2 ${
+                  scoreboardVisible
+                    ? 'translate-y-0 opacity-100'
+                    : '-translate-y-2 opacity-0'
+                }`}
+              >
+                {scorePillsContent}
+              </div>
+
+              <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+                {p2p && <P2PBadge session={p2p} />}
+                {playMode === 'lan' && pingMs !== null && (
+                  <span
+                    className={`rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/90 px-2 py-1 font-mono-tabular text-[11px] font-bold sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                      pingMs < 60
+                        ? 'text-[#059669]'
+                        : pingMs < 130
+                          ? 'text-[#D97706]'
+                          : 'text-[#D93829]'
+                    }`}
+                  >
+                    {pingMs} ms
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPaused((p) => !p)}
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/95 text-[#1C2026] shadow-sm transition-colors hover:bg-white"
+                  aria-label="Tạm dừng"
+                  title="Tạm dừng (Esc)"
+                >
+                  <Pause className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {touchMode && !paused && hudWorld?.phase !== 'MATCH_END' && (
             <TouchControls
               onInputChange={handleTouchInputChange}
               onP2InputChange={handleTouchP2InputChange}
-              dualPlayer={playMode === 'duel2p'}
+              onP3InputChange={handleTouchP3InputChange}
+              onP4InputChange={handleTouchP4InputChange}
+              playerCount={playMode === 'duel2p' ? localPlayerCount : 1}
               rotatedLandscape={isAutoRotatedLandscape}
             />
           )}
@@ -1473,7 +1728,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() =>
-                        playMode === 'duel2p' ? startDuel2PMatch() : startSoloMatch(soloBotCount)
+                        playMode === 'duel2p' ? startLocalMultiMatch() : startSoloMatch(soloBotCount)
                       }
                       className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[#1C2026]/20 bg-white py-2.5 text-sm font-semibold text-[#1C2026] hover:bg-[#EAE5DA]"
                     >
@@ -1495,110 +1750,40 @@ export default function App() {
           )}
 
           {hudWorld?.phase === 'MATCH_END' && (
-            <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#1C2026]/60 p-4">
-              <div className="w-full max-w-md rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4] p-6 shadow-xl">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[#FEF3C7] text-[#D97706]">
-                    <Trophy className="h-6 w-6" />
-                  </div>
-                  <h2 className="font-display text-2xl font-bold text-[#1C2026]">
-                    {hudWorld.matchWinnerName
-                      ? `${hudWorld.matchWinnerName} Vô Địch!`
-                      : 'Kết Thúc'}
-                  </h2>
-                </div>
-
-                {hudWorld.teamScores && (
-                  <div className="mt-4 grid grid-cols-2 gap-2">
-                    <div className="flex items-center justify-between rounded-lg border border-[#D93829]/30 bg-[#FEF2F2] px-3 py-2">
-                      <span className="text-xs font-bold text-[#D93829]">Đội Đỏ</span>
-                      <span className="font-mono-tabular text-lg font-bold text-[#D93829]">
-                        {hudWorld.teamScores.red}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between rounded-lg border border-[#2563EB]/30 bg-[#EFF6FF] px-3 py-2">
-                      <span className="text-xs font-bold text-[#2563EB]">Đội Xanh</span>
-                      <span className="font-mono-tabular text-lg font-bold text-[#2563EB]">
-                        {hudWorld.teamScores.blue}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                <div className="mt-4 flex max-h-52 flex-col gap-2 overflow-y-auto pr-1">
-                  {[...hudWorld.tanks]
-                    .sort((a, b) => b.score - a.score)
-                    .map((t, idx) => (
-                      <div
-                        key={t.id}
-                        className="flex items-center justify-between rounded-lg border border-[#1C2026]/12 bg-white px-4 py-2"
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="font-mono-tabular w-4 text-xs font-bold text-[#6B7280]">
-                            #{idx + 1}
-                          </span>
-                          <TankIcon color={t.color} size={24} />
-                          <span className="text-sm font-semibold text-[#1C2026]">{t.name}</span>
-                        </div>
-                        <span className="font-mono-tabular text-base font-bold text-[#1C2026]">
-                          {t.score} điểm
-                        </span>
-                      </div>
-                    ))}
-                </div>
-
-                <div className="mt-6 flex flex-col gap-2.5">
-                  {p2p ? (
-                    p2p.host ? (
-                      <button
-                        type="button"
-                        onClick={() => p2p.rematch()}
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D93829] py-2.5 text-sm font-bold text-white hover:bg-[#B91C1C]"
-                      >
-                        <RotateCcw className="h-4 w-4" />
-                        <span>Tái Đấu (Chủ Phòng)</span>
-                      </button>
-                    ) : (
-                      <p className="py-1 text-center text-xs font-medium text-[#6B7280]">
-                        Đang chờ chủ phòng tái đấu...
-                      </p>
-                    )
-                  ) : playMode !== 'lan' ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        playMode === 'duel2p' ? startDuel2PMatch() : startSoloMatch(soloBotCount)
-                      }
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D93829] py-2.5 text-sm font-bold text-white hover:bg-[#B91C1C]"
-                    >
-                      <RotateCcw className="h-4 w-4" />
-                      <span>Chơi Lại</span>
-                    </button>
-                  ) : isLanHost ? (
-                    <button
-                      type="button"
-                      onClick={() => sendWs({ type: 'room:rematch' })}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D93829] py-2.5 text-sm font-bold text-white hover:bg-[#B91C1C]"
-                    >
-                      <RotateCcw className="h-4 w-4" />
-                      <span>Tái Đấu (Chủ Phòng)</span>
-                    </button>
-                  ) : (
-                    <p className="py-1 text-center text-xs font-medium text-[#6B7280]">
-                      Đang chờ chủ phòng bắt đầu trận mới...
-                    </p>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={returnToLobby}
-                    className="w-full rounded-lg border border-[#1C2026]/15 bg-white py-2.5 text-sm font-semibold text-[#1C2026] hover:bg-[#EAE5DA]"
-                  >
-                    {playMode === 'lan' ? 'Rời Phòng về Sảnh Local' : 'Về Màn Hình Chính'}
-                  </button>
-                </div>
-              </div>
-            </div>
+            <VictoryTributeModal
+              world={hudWorld}
+              isLocalMulti={playMode === 'duel2p'}
+              canRematch={
+                p2p
+                  ? p2p.host
+                  : playMode === 'lan'
+                    ? isLanHost
+                    : true
+              }
+              rematchLabel={
+                p2p || playMode === 'lan' ? 'Tái Đấu (Chủ Phòng)' : 'Chơi Lại'
+              }
+              waitingText={
+                p2p
+                  ? 'Đang chờ chủ phòng tái đấu...'
+                  : 'Đang chờ chủ phòng bắt đầu trận mới...'
+              }
+              backLabel={
+                playMode === 'lan' ? 'Rời Phòng về Sảnh Local' : 'Về Màn Hình Chính'
+              }
+              onRematch={() => {
+                if (p2p) {
+                  p2p.rematch();
+                } else if (playMode === 'lan') {
+                  sendWs({ type: 'room:rematch' });
+                } else if (playMode === 'duel2p') {
+                  startLocalMultiMatch();
+                } else {
+                  startSoloMatch(soloBotCount);
+                }
+              }}
+              onBack={returnToLobby}
+            />
           )}
         </div>
       )}
@@ -1612,12 +1797,104 @@ export default function App() {
         />
       )}
 
-      {showSkinShop && (
-        <SkinShopModal
-          selectedSkin={skinId}
-          onSelectSkin={handleSelectSkin}
-          onClose={() => setShowSkinShop(false)}
+      {showLocalMultiModal && (
+        <LocalMultiModal
+          playerCount={localPlayerCount}
+          onPlayerCountChange={setLocalPlayerCount}
+          players={localPlayers}
+          onUpdatePlayer={handleUpdateLocalPlayer}
+          onOpenSkinPicker={(idx) => setEditingLocalPlayerIdx(idx)}
+          config={localMultiConfig}
+          onConfigChange={setLocalMultiConfig}
+          allowMapSelection={mapSelectorUnlocked}
+          onStart={startLocalMultiMatch}
+          onClose={() => {
+            setShowLocalMultiModal(false);
+            setEditingLocalPlayerIdx(null);
+          }}
         />
+      )}
+
+      {(showSkinShop || editingLocalPlayerIdx !== null) && (
+        <SkinShopModal
+          selectedSkin={
+            editingLocalPlayerIdx !== null
+              ? localPlayers[editingLocalPlayerIdx]?.skinId ?? skinId
+              : skinId
+          }
+          onSelectSkin={(nextSkin) => {
+            if (editingLocalPlayerIdx !== null) {
+              handleUpdateLocalPlayer(editingLocalPlayerIdx, { skinId: nextSkin });
+            } else {
+              handleSelectSkin(nextSkin);
+            }
+          }}
+          onClose={() => {
+            if (editingLocalPlayerIdx !== null) {
+              setEditingLocalPlayerIdx(null);
+            } else {
+              setShowSkinShop(false);
+            }
+          }}
+        />
+      )}
+
+      {showMapSelector && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/55 p-4 backdrop-blur-[2px]"
+          onClick={() => setShowMapSelector(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#1C2026]/15 bg-[#FAF8F4] p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="font-display text-lg font-bold text-[#1C2026]">
+              Tùy chọn bản đồ
+            </h2>
+            <p className="mt-1 text-xs font-medium text-[#6B7280]">
+              Đã mở khóa cho chơi 1/2 người, phòng Wi-Fi và P2P.
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              {MAZE_THEME_OPTIONS.map((opt) => {
+                const active = selectedMapTheme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSelectedMapTheme(opt.id)}
+                    className={`rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                      active
+                        ? 'border-[#1C2026] bg-[#1C2026] text-white'
+                        : 'border-[#1C2026]/15 bg-white text-[#1C2026] hover:bg-[#EAE5DA]'
+                    } ${opt.id === 'random' ? 'col-span-2 text-center' : ''}`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-5 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedMapTheme('random');
+                  setMapSelectorUnlocked(false);
+                  setShowMapSelector(false);
+                }}
+                className="flex-1 rounded-xl border border-[#1C2026]/15 bg-white py-2.5 text-xs font-bold text-[#6B7280] hover:bg-[#EAE5DA] hover:text-[#1C2026]"
+              >
+                Khóa lại (Ẩn)
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMapSelector(false)}
+                className="flex-1 rounded-xl bg-[#D93829] py-2.5 text-xs font-bold text-white hover:bg-[#B91C1C]"
+              >
+                Xong
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {screen !== 'PLAYING' && <OfflineIndicator />}

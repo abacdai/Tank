@@ -682,6 +682,25 @@ class SoundEffects {
       return;
     }
 
+    if (powerUp === 'EMP') {
+      this.playTone(ctx, 'sawtooth', 920, 160, now, 0.28, 0.11);
+      this.playTone(ctx, 'sine', 420, 1280, now + 0.04, 0.14, 0.08);
+      return;
+    }
+
+    if (powerUp === 'TELEPORT') {
+      this.playTone(ctx, 'sine', 380, 1600, now, 0.16, 0.11);
+      this.playTone(ctx, 'triangle', 1400, 620, now + 0.12, 0.18, 0.09);
+      return;
+    }
+
+    if (powerUp === 'OVERDRIVE') {
+      [523.25, 783.99, 1046.5, 1318.5, 1567.98].forEach((freq, i) => {
+        this.playTone(ctx, 'sawtooth', freq, freq, now + i * 0.03, 0.14, 0.07);
+      });
+      return;
+    }
+
     // Default joyful ascending chime with octave sparkle
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {

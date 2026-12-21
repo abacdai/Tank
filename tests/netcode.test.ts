@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import type { ClientInputState, GameWorldState, TankState } from '../src/shared/gameTypes.ts';
-import { TANK_RADIUS, createWorld, stepTankMovement, stepWorld } from '../src/shared/tankEngine.ts';
+import {
+  MAX_STANDARD_BULLETS,
+  TANK_RADIUS,
+  createWorld,
+  getOrganicZonePoints,
+  getTerrainZoneAt,
+  startNextRound,
+  stepTankMovement,
+  stepWorld,
+} from '../src/shared/tankEngine.ts';
 import {
   MAX_EXTRAPOLATION_MS,
   MAX_INTERP_DELAY_MS,
@@ -400,9 +409,330 @@ function testNewPowerUps(): void {
   assert.equal(wPhase.tanks[1].alive, false, 'PHASE_BOMB must hit enemy behind wall');
 }
 
+function testBiomeTerrainPhysics(): void {
+  const idle: ClientInputState = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    fire: false,
+    joyX: 0,
+    joyY: 0,
+  };
+  const drive: ClientInputState = { ...idle, up: true };
+
+  const makeZoneWorld = (kind: 'sand' | 'water' | 'ice' | 'boost') => {
+    const w = makeBaseWorld(1);
+    w.maze.walls = [];
+    w.maze.zones = [{ kind, x: 200, y: 200, w: 120, h: 120, radius: 60 }];
+    return w;
+  };
+
+  const wBase = makeBaseWorld(1);
+  wBase.maze.walls = [];
+  wBase.maze.zones = [];
+  const tBase = { ...wBase.tanks[0], x: 200, y: 200, angle: 0, vx: 0, vy: 0 };
+  stepTankMovement(tBase, drive, wBase.maze, FIXED_SIM_DT);
+  const baseDx = tBase.x - 200;
+
+  const wSand = makeZoneWorld('sand');
+  const tSand = { ...wSand.tanks[0], x: 200, y: 200, angle: 0, vx: 0, vy: 0 };
+  stepTankMovement(tSand, drive, wSand.maze, FIXED_SIM_DT);
+  assert.ok(tSand.x - 200 < baseDx * 0.7, 'Sand zone must slow tanks down');
+
+  const wWater = makeZoneWorld('water');
+  const tWater = { ...wWater.tanks[0], x: 200, y: 200, angle: 0, vx: 0, vy: 0 };
+  stepTankMovement(tWater, drive, wWater.maze, FIXED_SIM_DT);
+  assert.ok(tWater.x - 200 < baseDx * 0.9, 'Water zone must drag tanks slightly');
+
+  const wBoost = makeZoneWorld('boost');
+  const tBoost = { ...wBoost.tanks[0], x: 200, y: 200, angle: 0, vx: 0, vy: 0 };
+  stepTankMovement(tBoost, drive, wBoost.maze, FIXED_SIM_DT);
+  assert.ok(tBoost.x - 200 > baseDx * 1.4, 'Boost zone must accelerate tanks');
+
+  const wIce = makeZoneWorld('ice');
+  const tIce = { ...wIce.tanks[0], x: 200, y: 200, angle: 0, vx: 120, vy: 0 };
+  stepTankMovement(tIce, idle, wIce.maze, FIXED_SIM_DT);
+  assert.ok(tIce.vx > 80, 'Ice zone must preserve momentum when input stops');
+}
+
+function testCyberpunkAndRarity(): void {
+  const idle: ClientInputState = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    fire: false,
+    joyX: 0,
+    joyY: 0,
+  };
+
+  // Explicit selection jumps straight to Cyberpunk
+  const cyberWorld = createWorld(
+    [
+      { id: 'p1', name: 'P1', color: 'crimson', isBot: false },
+      { id: 'p2', name: 'P2', color: 'cobalt', isBot: false },
+    ],
+    {
+      targetScore: 5,
+      powerUpsEnabled: true,
+      friendlyFire: false,
+      mazeScale: 'standard',
+      mapTheme: 'cyberpunk',
+    }
+  );
+  assert.equal(cyberWorld.maze.theme, 'cyberpunk');
+
+  // EMP clears nearby enemy bullets & hits enemy tank
+  cyberWorld.maze.walls = [];
+  cyberWorld.tanks[0].x = 200;
+  cyberWorld.tanks[0].y = 200;
+  cyberWorld.tanks[0].activePowerUp = 'EMP';
+  cyberWorld.tanks[0].powerUpAmmo = 1;
+  cyberWorld.tanks[0].cooldown = 0;
+  cyberWorld.tanks[0].invulnerableTimer = 0;
+  cyberWorld.tanks[1].x = 290;
+  cyberWorld.tanks[1].y = 200;
+  cyberWorld.tanks[1].invulnerableTimer = 0;
+  cyberWorld.bullets.push({
+    id: 'eb1',
+    ownerId: 'p2',
+    color: 'cobalt',
+    kind: 'standard',
+    x: 240,
+    y: 200,
+    vx: -50,
+    vy: 0,
+    radius: 4.5,
+    ttl: 5,
+    maxTtl: 5,
+    bounces: 0,
+    selfGrace: 0,
+  });
+  stepWorld(cyberWorld, { p1: { ...idle, fire: true }, p2: idle }, FIXED_SIM_DT);
+  assert.equal(cyberWorld.bullets.length, 0, 'EMP must clear nearby enemy bullets');
+  assert.equal(cyberWorld.tanks[1].alive, false, 'EMP must eliminate nearby enemy tank');
+
+  // Random roll should be overwhelmingly classic (>80% over 300 trials)
+  let classicCount = 0;
+  for (let i = 0; i < 300; i += 1) {
+    const rw = createWorld(
+      [
+        { id: 'a', name: 'A', isBot: false },
+        { id: 'b', name: 'B', isBot: false },
+      ],
+      {
+        targetScore: 3,
+        powerUpsEnabled: true,
+        friendlyFire: false,
+        mazeScale: 'compact',
+        mapTheme: 'random',
+      }
+    );
+    if ((rw.maze.theme ?? 'classic') === 'classic') classicCount += 1;
+  }
+  assert.ok(classicCount >= 240, `Expected special maps to be rare; classicCount=${classicCount}/300`);
+}
+
+function testFactoryDoubleAmmoAndOrganicZones(): void {
+  const idle: ClientInputState = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    fire: false,
+    joyX: 0,
+    joyY: 0,
+  };
+
+  // Factory map grants hidden 2x standard bullet limit
+  const factoryWorld = createWorld(
+    [
+      { id: 'p1', name: 'P1', color: 'crimson', isBot: false },
+      { id: 'p2', name: 'P2', color: 'cobalt', isBot: false },
+    ],
+    {
+      targetScore: 5,
+      powerUpsEnabled: false,
+      friendlyFire: false,
+      mazeScale: 'standard',
+      mapTheme: 'factory',
+    }
+  );
+  assert.equal(factoryWorld.maze.theme, 'factory');
+  assert.equal(factoryWorld.tanks[0].maxBullets, MAX_STANDARD_BULLETS * 2);
+
+  // Fire 10 standard bullets and ensure cap stops at 10 (not 5)
+  factoryWorld.maze.walls = [];
+  factoryWorld.tanks[0].x = 120;
+  factoryWorld.tanks[0].y = 120;
+  factoryWorld.tanks[0].angle = 0;
+  factoryWorld.tanks[1].x = 600;
+  factoryWorld.tanks[1].y = 500;
+  for (let i = 0; i < 12; i += 1) {
+    factoryWorld.tanks[0].cooldown = 0;
+    stepWorld(factoryWorld, { p1: { ...idle, fire: true }, p2: idle }, FIXED_SIM_DT);
+  }
+  const ownedCount = factoryWorld.bullets.filter(
+    (b) => b.ownerId === 'p1' && b.kind === 'standard'
+  ).length;
+  assert.equal(ownedCount, MAX_STANDARD_BULLETS * 2, 'Factory must allow 2x active standard bullets');
+
+  // Switching next round to classic resets maxBullets back to normal
+  factoryWorld.config.mapTheme = 'classic';
+  startNextRound(factoryWorld);
+  assert.equal(factoryWorld.tanks[0].maxBullets, MAX_STANDARD_BULLETS);
+
+  // Organic sand and water contours are non-circular (varied radii)
+  for (const kind of ['sand', 'water'] as const) {
+    const z = { kind, x: 240, y: 200, w: 100, h: 100, radius: 50 };
+    const pts = getOrganicZonePoints(z, 24);
+    const radii = pts.map((p) => Math.hypot(p.x, p.y));
+    const minR = Math.min(...radii);
+    const maxR = Math.max(...radii);
+    assert.ok(maxR - minR > 18, `${kind} contour must be irregular, not circular (diff=${maxR - minR})`);
+    assert.equal(
+      getTerrainZoneAt(
+        {
+          cols: 6,
+          rows: 6,
+          cellSize: 84,
+          wallThickness: 6,
+          width: 504,
+          height: 504,
+          hWalls: [],
+          vWalls: [],
+          walls: [],
+          zones: [z],
+        },
+        z.x,
+        z.y
+      ),
+      kind
+    );
+  }
+}
+
+function testQuicksandTrap(): void {
+  const idle: ClientInputState = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    fire: false,
+    joyX: 0,
+    joyY: 0,
+  };
+  const drive: ClientInputState = { ...idle, up: true };
+
+  const w = makeBaseWorld(1);
+  w.maze.walls = [];
+  w.maze.zones = [{ kind: 'sand', x: 300, y: 200, w: 120, h: 120, radius: 60 }];
+
+  // Sitting idle in sand sinks tank deeply & pulls it inward toward pocket center
+  const t = { ...w.tanks[0], x: 330, y: 200, angle: 0, vx: 0, vy: 0, sandSink: 0 };
+  for (let i = 0; i < 90; i += 1) {
+    stepTankMovement(t, idle, w.maze, FIXED_SIM_DT);
+  }
+  assert.ok((t.sandSink ?? 0) > 0.7, `Tank idling in quicksand must sink deeply (sandSink=${t.sandSink})`);
+  assert.ok(t.x < 320, `Quicksand must gently pull idling tank toward center (x=${t.x})`);
+
+  // Deeply sunk tank moves much slower than fresh-sand tank
+  const tFresh = { ...w.tanks[0], x: 300, y: 200, angle: 0, vx: 0, vy: 0, sandSink: 0 };
+  stepTankMovement(tFresh, drive, w.maze, FIXED_SIM_DT);
+  const tStuck = { ...w.tanks[0], x: 300, y: 200, angle: 0, vx: 0, vy: 0, sandSink: 0.95 };
+  stepTankMovement(tStuck, drive, w.maze, FIXED_SIM_DT);
+  assert.ok(
+    tStuck.x - 300 < (tFresh.x - 300) * 0.45,
+    'Deeply sunk tank must move significantly slower than fresh sand'
+  );
+
+  // Turning + thrusting (rocking treads) lowers sandSink slightly from full stuck
+  const beforeWiggle = tStuck.sandSink ?? 0;
+  for (let i = 0; i < 25; i += 1) {
+    stepTankMovement(tStuck, { ...drive, left: i % 2 === 0, right: i % 2 === 1 }, w.maze, FIXED_SIM_DT);
+  }
+  assert.ok((tStuck.sandSink ?? 0) < beforeWiggle, 'Rocking treads must help reduce sandSink');
+
+  // Exiting to solid ground pops tank back up quickly
+  tStuck.x = 50;
+  tStuck.y = 50;
+  for (let i = 0; i < 30; i += 1) {
+    stepTankMovement(tStuck, idle, w.maze, FIXED_SIM_DT);
+  }
+  assert.equal(tStuck.sandSink, 0, 'Tank on solid ground must recover from quicksand');
+}
+
+function testFullIceAndDesertSpread(): void {
+  const idle: ClientInputState = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    fire: false,
+    joyX: 0,
+    joyY: 0,
+  };
+
+  // Full-map ice makes tanks slide heavily anywhere on the arena
+  const iceWorld = createWorld(
+    [
+      { id: 'p1', name: 'P1', color: 'crimson', isBot: false },
+      { id: 'p2', name: 'P2', color: 'cobalt', isBot: false },
+    ],
+    {
+      targetScore: 5,
+      powerUpsEnabled: false,
+      friendlyFire: false,
+      mazeScale: 'standard',
+      mapTheme: 'ice',
+    }
+  );
+  assert.equal(iceWorld.maze.theme, 'ice');
+  assert.equal(iceWorld.maze.zones?.length ?? 0, 0, 'Ice map covers entire arena without isolated zones');
+  iceWorld.maze.walls = [];
+  const tIce = { ...iceWorld.tanks[0], x: 180, y: 180, angle: 0, vx: 150, vy: 0 };
+  for (let i = 0; i < 15; i += 1) {
+    stepTankMovement(tIce, idle, iceWorld.maze, FIXED_SIM_DT);
+  }
+  assert.ok(tIce.vx > 110, `Full-map ice must carry strong slippery momentum (vx=${tIce.vx})`);
+
+  // Desert quicksand drifts spread evenly across both halves of the map
+  const desertWorld = createWorld(
+    [
+      { id: 'p1', name: 'P1', color: 'crimson', isBot: false },
+      { id: 'p2', name: 'P2', color: 'cobalt', isBot: false },
+    ],
+    {
+      targetScore: 5,
+      powerUpsEnabled: false,
+      friendlyFire: false,
+      mazeScale: 'standard',
+      mapTheme: 'desert',
+    }
+  );
+  const sandZones = (desertWorld.maze.zones ?? []).filter((z) => z.kind === 'sand');
+  assert.ok(sandZones.length >= 4, `Expected at least 4 desert sand drifts, got ${sandZones.length}`);
+  const midX = desertWorld.maze.width / 2;
+  const leftCount = sandZones.filter((z) => z.x < midX).length;
+  const rightCount = sandZones.filter((z) => z.x >= midX).length;
+  assert.ok(leftCount >= 1 && rightCount >= 1, `Sand drifts must spread across both halves (L=${leftCount}, R=${rightCount})`);
+  for (let i = 0; i < sandZones.length; i += 1) {
+    for (let j = i + 1; j < sandZones.length; j += 1) {
+      const dist = Math.hypot(sandZones[i].x - sandZones[j].x, sandZones[i].y - sandZones[j].y);
+      assert.ok(dist >= Math.min(desertWorld.maze.width, desertWorld.maze.height) * 0.23, `Sand drifts too clustered (dist=${dist})`);
+    }
+  }
+}
+
 testShortestAngleInterpolation();
 testSnapshotBufferInterpolationAndSnap();
 testClientPredictionAndReconciliation();
 testNetSimParsingAndLoss();
 testNewPowerUps();
+testBiomeTerrainPhysics();
+testCyberpunkAndRarity();
+testFactoryDoubleAmmoAndOrganicZones();
+testQuicksandTrap();
+testFullIceAndDesertSpread();
 console.log('ALL NETCODE UNIT TESTS PASSED');

@@ -17,6 +17,9 @@ const WEAPON_TINT: Record<PowerUpType, string> = {
   MINE: '#B45309',
   PHASE_BOMB: '#7C3AED',
   SPEED: '#0891B2',
+  EMP: '#00E5FF',
+  TELEPORT: '#D946EF',
+  OVERDRIVE: '#FACC15',
 };
 
 export type ParticleShape = 'circle' | 'rect' | 'ring' | 'star' | 'snow' | 'bolt';

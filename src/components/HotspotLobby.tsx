@@ -17,12 +17,18 @@ import type {
   GameModeId,
   LocalDiscoveryPeer,
   MatchConfig,
+  MazeThemeSelection,
   NetworkInfoResponse,
   RoomPlayerInfo,
   RoomSummary,
   TeamId,
 } from '../shared/gameTypes.ts';
-import { GAME_MODE_LABELS, TANK_PALETTES, TANK_SKINS } from '../shared/gameTypes.ts';
+import {
+  GAME_MODE_LABELS,
+  MAZE_THEME_OPTIONS,
+  TANK_PALETTES,
+  TANK_SKINS,
+} from '../shared/gameTypes.ts';
 import { PlayerAvatar } from './PlayerAvatar.tsx';
 import { QrCodeSvg } from './QrCodeSvg.tsx';
 import { TankIcon } from './TankIcon.tsx';
@@ -48,6 +54,8 @@ interface HotspotLobbyProps {
   onUpdateConfig: (config: MatchConfig) => void;
   onStartMatch: () => void;
   onRefreshNetwork: () => void;
+  allowMapSelection?: boolean;
+  defaultMapTheme?: MazeThemeSelection;
 }
 
 const MODE_OPTIONS: Array<{ id: GameModeId; label: string }> = [
@@ -78,6 +86,8 @@ export function HotspotLobby({
   onUpdateConfig,
   onStartMatch,
   onRefreshNetwork,
+  allowMapSelection = false,
+  defaultMapTheme = 'random',
 }: HotspotLobbyProps) {
   const [roomName, setRoomName] = useState('');
   const [joinCode, setJoinCode] = useState('');
@@ -89,6 +99,7 @@ export function HotspotLobby({
     friendlyFire: true,
     mazeScale: 'standard',
     gameMode: 'classic',
+    mapTheme: defaultMapTheme,
   });
 
   const isLoopback =
@@ -445,6 +456,34 @@ export function HotspotLobby({
                         <option value="large">Rộng</option>
                       </select>
                     </label>
+
+                    {allowMapSelection && (
+                      <label className="flex items-center gap-1.5 text-xs font-medium text-[#4B5563]">
+                        <span>Địa hình:</span>
+                        <select
+                          disabled={!isHost}
+                          value={currentRoom.mapTheme ?? createConfig.mapTheme ?? 'random'}
+                          onChange={(e) => {
+                            const next = {
+                              ...createConfig,
+                              gameMode: currentRoom.gameMode,
+                              targetScore: currentRoom.targetScore,
+                              mazeScale: currentRoom.mazeScale ?? createConfig.mazeScale,
+                              mapTheme: e.target.value as MazeThemeSelection,
+                            };
+                            setCreateConfig(next);
+                            onUpdateConfig(next);
+                          }}
+                          className="rounded-md border border-[#1C2026]/20 bg-white px-2 py-1 text-xs font-semibold text-[#1C2026] disabled:opacity-60"
+                        >
+                          {MAZE_THEME_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                   </div>
 
                   {isHost ? (
@@ -576,6 +615,28 @@ export function HotspotLobby({
                           <option value="large">Rộng (12x8)</option>
                         </select>
                       </label>
+
+                      {allowMapSelection && (
+                        <label className="col-span-2 min-w-0 text-xs font-medium text-[#4B5563]">
+                          Bản đồ đặc biệt
+                          <select
+                            value={createConfig.mapTheme ?? 'random'}
+                            onChange={(e) =>
+                              setCreateConfig({
+                                ...createConfig,
+                                mapTheme: e.target.value as MazeThemeSelection,
+                              })
+                            }
+                            className="mt-1 w-full rounded-lg border border-[#1C2026]/20 bg-white px-2.5 py-2 text-sm font-medium text-[#1C2026]"
+                          >
+                            {MAZE_THEME_OPTIONS.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
                     </div>
 
                     <button

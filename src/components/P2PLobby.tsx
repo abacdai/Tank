@@ -13,7 +13,11 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import type { MatchConfig } from '../shared/gameTypes.ts';
+import {
+  MAZE_THEME_OPTIONS,
+  type MatchConfig,
+  type MazeThemeSelection,
+} from '../shared/gameTypes.ts';
 import { normalize, capacity } from '../p2p/protocol.ts';
 import type { P2PClient, Phase } from '../p2p/P2PClient.ts';
 import { PlayerAvatar } from './PlayerAvatar.tsx';
@@ -65,6 +69,8 @@ export function P2PLobby({
   connect,
   connectOfflineGuest,
   playerProfile,
+  allowMapSelection = false,
+  defaultMapTheme = 'random',
 }: {
   session: P2PClient | null;
   error: string;
@@ -72,6 +78,8 @@ export function P2PLobby({
   connect: (config: MatchConfig, code?: string) => void;
   connectOfflineGuest: (offerToken: string) => void;
   playerProfile?: { name: string; avatarId: string; skinId: string };
+  allowMapSelection?: boolean;
+  defaultMapTheme?: MazeThemeSelection;
 }) {
   const [joinInput, setJoinInput] = useState('');
   const [replyInput, setReplyInput] = useState('');
@@ -96,6 +104,7 @@ export function P2PLobby({
     gameMode: 'classic',
     powerUpsEnabled: true,
     friendlyFire: true,
+    mapTheme: defaultMapTheme,
   });
 
   const isLocalHostServer =
@@ -279,7 +288,7 @@ export function P2PLobby({
                   </select>
                 </label>
                 <label>
-                  Bản đồ
+                  Kích thước
                   <select
                     className="mt-1 block w-full rounded-lg border border-black/15 bg-white p-3"
                     value={config.mazeScale}
@@ -295,6 +304,27 @@ export function P2PLobby({
                     <option value="large">Lớn</option>
                   </select>
                 </label>
+                {allowMapSelection && (
+                  <label className="col-span-2">
+                    Bản đồ đặc biệt
+                    <select
+                      className="mt-1 block w-full rounded-lg border border-black/15 bg-white p-3"
+                      value={config.mapTheme ?? 'random'}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          mapTheme: e.target.value as MazeThemeSelection,
+                        })
+                      }
+                    >
+                      {MAZE_THEME_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
 
               <button

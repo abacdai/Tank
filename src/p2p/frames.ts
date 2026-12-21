@@ -5,7 +5,20 @@ const nums = (o: Record<string, unknown>, keys: string) =>
 const array = (a: unknown, max: number, valid: (o: Record<string, unknown>) => boolean) =>
   Array.isArray(a) && a.length <= max && a.every((x) => obj(x) && valid(x));
 const one = (v: unknown, list: readonly string[]) => typeof v === 'string' && list.includes(v);
-const powers = ['LASER', 'TRIPLE', 'MISSILE', 'GATLING', 'SHIELD', 'MINE', 'PHASE_BOMB', 'SPEED'];
+const powers = [
+  'LASER',
+  'TRIPLE',
+  'MISSILE',
+  'GATLING',
+  'SHIELD',
+  'MINE',
+  'PHASE_BOMB',
+  'SPEED',
+  'EMP',
+  'TELEPORT',
+  'OVERDRIVE',
+];
+const themes = ['classic', 'desert', 'swamp', 'ice', 'factory', 'cyberpunk', 'throne'];
 const point = (v: Record<string, unknown>) => nums(v, 'x y');
 const grid = (v: unknown) =>
   Array.isArray(v) &&
@@ -66,11 +79,14 @@ export function decode(
     typeof c.powerUpsEnabled !== 'boolean' ||
     typeof c.friendlyFire !== 'boolean' ||
     !one(c.mazeScale, ['compact', 'standard', 'large']) ||
+    (c.mapTheme !== undefined && !one(c.mapTheme, ['random', ...themes])) ||
     c.gameMode !== 'classic'
   )
     return null;
   for (const k of ['matchWinnerId', 'matchWinnerName', 'roundWinnerId', 'roundWinnerName'])
     if (w[k] !== null && !text(w[k], 128)) return null;
+  for (const k of ['throneTankId', 'pendingThroneTankId'])
+    if (w[k] !== undefined && w[k] !== null && !text(w[k], 128)) return null;
   if (w.flags !== undefined || w.controlZone !== undefined || w.teamScores !== undefined) return null;
   if (
     !array(
@@ -84,6 +100,9 @@ export function decode(
         typeof t.hasShield === 'boolean' &&
         (t.activePowerUp === null || one(t.activePowerUp, powers)) &&
         (t.speedTimer === undefined || (typeof t.speedTimer === 'number' && Number.isFinite(t.speedTimer) && t.speedTimer >= 0)) &&
+        (t.sandSink === undefined || (typeof t.sandSink === 'number' && Number.isFinite(t.sandSink) && t.sandSink >= 0 && t.sandSink <= 1.5)) &&
+        (t.onThrone === undefined || typeof t.onThrone === 'boolean') &&
+        (t.roundKills === undefined || natural(t.roundKills)) &&
         nums(t, 'x y vx vy angle score powerUpAmmo maxBullets cooldown recoil invulnerableTimer'),
     ) ||
     !Array.isArray(w.tanks) ||
@@ -125,7 +144,19 @@ export function decode(
       !grid(a.hWalls) ||
       !grid(a.vWalls) ||
       !array(a.walls, 2048, (r) => nums(r, 'x y w h')) ||
-      (a.polygonBoundary !== undefined && !array(a.polygonBoundary, 256, point))
+      (a.polygonBoundary !== undefined && !array(a.polygonBoundary, 256, point)) ||
+      (a.theme !== undefined && !one(a.theme, themes)) ||
+      (a.zones !== undefined &&
+        !array(
+          a.zones,
+          64,
+          (z) =>
+            one(z.kind, ['sand', 'water', 'ice', 'boost']) &&
+            nums(z, 'x y w h') &&
+            (z.radius === undefined ||
+              (typeof z.radius === 'number' && Number.isFinite(z.radius) && z.radius > 0))
+        )) ||
+      (a.bushes !== undefined && !array(a.bushes, 512, (r) => nums(r, 'x y w h')))
     )
       return null;
   } else if (!prev || prev.roundNumber !== w.roundNumber || w.maze !== undefined) return null;

@@ -28,12 +28,12 @@ export function TankIcon({ color, size = 28, className = '' }: TankIconProps) {
   );
 }
 
-export function MrThankLogo({ className = '' }: { className?: string }) {
+export function MrThankLogo({ className = 'h-14 w-auto' }: { className?: string }) {
   return (
     <img
       src="/assets/aistudio/file_00000000fdf48211b0848aff82d74a48_63ed85f9.png"
       alt="Mr Thank"
-      className={`h-14 w-auto object-contain select-none ${className}`}
+      className={`object-contain select-none ${className}`}
       draggable={false}
     />
   );
