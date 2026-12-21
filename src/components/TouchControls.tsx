@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Crosshair } from 'lucide-react';
 import type { ClientInputState } from '../shared/gameTypes.ts';
 
@@ -25,22 +25,36 @@ function JoystickPad({
   onChange,
 }: JoystickPadProps) {
   const baseRef = useRef<HTMLDivElement | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
+  const ringRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
-  const maxRadius = compact ? 34 : 42;
+  const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const maxRadius = compact ? 36 : 46;
 
-  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
+  const paintVisual = useCallback(
+    (dx: number, dy: number, active: boolean) => {
+      const knob = knobRef.current;
+      if (knob) {
+        knob.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+        knob.style.backgroundColor = active ? accentHex : 'rgba(28, 32, 38, 0.78)';
+        knob.style.borderColor = active ? '#FFFFFF' : 'rgba(255, 255, 255, 0.65)';
+      }
+      const ring = ringRef.current;
+      if (ring) {
+        ring.style.borderColor = active ? `${accentHex}99` : 'rgba(28, 32, 38, 0.25)';
+        ring.style.backgroundColor = active
+          ? 'rgba(250, 248, 244, 0.52)'
+          : 'rgba(250, 248, 244, 0.36)';
+      }
+    },
+    [accentHex]
+  );
 
   const updateStickFromPointer = useCallback(
     (clientX: number, clientY: number) => {
-      const el = baseRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-
-      const rawDx = clientX - cx;
-      const rawDy = clientY - cy;
+      const origin = originRef.current;
+      const rawDx = clientX - origin.x;
+      const rawDy = clientY - origin.y;
       let dx = rotatedLandscape ? rawDy : rawDx;
       let dy = rotatedLandscape ? -rawDx : rawDy;
       const dist = Math.hypot(dx, dy);
@@ -50,21 +64,23 @@ function JoystickPad({
         dy = (dy / dist) * maxRadius;
       }
 
-      setKnobOffset({ x: dx, y: dy });
+      paintVisual(dx, dy, true);
       onChange(
         Number((dx / maxRadius).toFixed(3)),
         Number((dy / maxRadius).toFixed(3))
       );
     },
-    [maxRadius, onChange, rotatedLandscape]
+    [maxRadius, onChange, paintVisual, rotatedLandscape]
   );
 
   const resetStick = useCallback(() => {
     pointerIdRef.current = null;
-    setIsDragging(false);
-    setKnobOffset({ x: 0, y: 0 });
+    if (ringRef.current) {
+      ringRef.current.style.transform = 'translate3d(0, 0, 0)';
+    }
+    paintVisual(0, 0, false);
     onChange(0, 0);
-  }, [onChange]);
+  }, [onChange, paintVisual]);
 
   useEffect(() => {
     window.addEventListener('blur', resetStick);
@@ -76,12 +92,26 @@ function JoystickPad({
       ref={baseRef}
       role="slider"
       aria-label={ariaLabel}
-      aria-valuetext={`${knobOffset.x}, ${knobOffset.y}`}
+      aria-valuenow={0}
       onPointerDown={(e) => {
         e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
+        const el = e.currentTarget;
+        el.setPointerCapture(e.pointerId);
         pointerIdRef.current = e.pointerId;
-        setIsDragging(true);
+
+        const rect = el.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const maxShift = compact ? 18 : 24;
+        const shiftX = Math.max(-maxShift, Math.min(maxShift, e.clientX - cx));
+        const shiftY = Math.max(-maxShift, Math.min(maxShift, e.clientY - cy));
+
+        originRef.current = { x: cx + shiftX, y: cy + shiftY };
+        if (ringRef.current) {
+          const rx = rotatedLandscape ? shiftY : shiftX;
+          const ry = rotatedLandscape ? -shiftX : shiftY;
+          ringRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+        }
         updateStickFromPointer(e.clientX, e.clientY);
       }}
       onPointerMove={(e) => {
@@ -101,25 +131,37 @@ function JoystickPad({
           resetStick();
         }
       }}
-      className={`pointer-events-auto relative flex cursor-grab items-center justify-center rounded-full border-2 border-[#1C2026]/20 bg-[#FAF8F4]/85 shadow-sm select-none touch-none active:cursor-grabbing ${
-        compact ? 'h-24 w-24 sm:h-28 sm:w-28' : 'h-32 w-32'
+      onLostPointerCapture={() => {
+        if (pointerIdRef.current !== null) {
+          resetStick();
+        }
+      }}
+      className={`pointer-events-auto relative flex cursor-grab items-center justify-center select-none touch-none active:cursor-grabbing ${
+        compact ? 'h-32 w-32 sm:h-36 sm:w-36' : 'h-40 w-40 sm:h-44 sm:w-44'
       }`}
     >
-      <div className="pointer-events-none absolute inset-3.5 rounded-full border border-dashed border-[#1C2026]/15" />
-      <div className="pointer-events-none absolute h-px w-full bg-[#1C2026]/10" />
-      <div className="pointer-events-none absolute h-full w-px bg-[#1C2026]/10" />
-
       <div
-        style={{
-          transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
-          backgroundColor: isDragging ? accentHex : '#242830',
-          borderColor: isDragging ? accentHex : '#1C2026',
-        }}
-        className={`pointer-events-none flex items-center justify-center rounded-full border-2 shadow-md ${
-          compact ? 'h-10 w-10 sm:h-11 sm:w-11' : 'h-13 w-13'
+        ref={ringRef}
+        className={`pointer-events-none relative flex items-center justify-center rounded-full border-2 border-[#1C2026]/25 bg-[#FAF8F4]/36 shadow-sm backdrop-blur-[1px] transition-colors ${
+          compact ? 'h-24 w-24 sm:h-28 sm:w-28' : 'h-30 w-30 sm:h-34 sm:w-34'
         }`}
       >
-        <div className="h-3 w-3 rounded-full bg-[#FAF8F4]/85" />
+        <div className="pointer-events-none absolute inset-3 rounded-full border border-dashed border-[#1C2026]/18" />
+        <div className="pointer-events-none absolute h-px w-full bg-[#1C2026]/12" />
+        <div className="pointer-events-none absolute h-full w-px bg-[#1C2026]/12" />
+
+        <div
+          ref={knobRef}
+          style={{
+            backgroundColor: 'rgba(28, 32, 38, 0.78)',
+            borderColor: 'rgba(255, 255, 255, 0.65)',
+          }}
+          className={`pointer-events-none flex items-center justify-center rounded-full border-2 shadow-md ${
+            compact ? 'h-10 w-10 sm:h-11 sm:w-11' : 'h-12 w-12 sm:h-13 sm:w-13'
+          }`}
+        >
+          <div className="h-3 w-3 rounded-full bg-white/85" />
+        </div>
       </div>
     </div>
   );
@@ -134,13 +176,20 @@ interface FireButtonProps {
 
 function FireButton({ bgClass, compact = false, label, onChange }: FireButtonProps) {
   const pointerIdRef = useRef<number | null>(null);
-  const [isFiring, setIsFiring] = useState(false);
+  const btnRef = useRef<HTMLDivElement | null>(null);
+
+  const setPressed = useCallback((pressed: boolean) => {
+    const el = btnRef.current;
+    if (!el) return;
+    el.style.transform = pressed ? 'scale(0.92)' : 'scale(1)';
+    el.style.opacity = pressed ? '0.96' : '0.82';
+  }, []);
 
   const resetFire = useCallback(() => {
     pointerIdRef.current = null;
-    setIsFiring(false);
+    setPressed(false);
     onChange(false);
-  }, [onChange]);
+  }, [onChange, setPressed]);
 
   useEffect(() => {
     window.addEventListener('blur', resetFire);
@@ -150,15 +199,19 @@ function FireButton({ bgClass, compact = false, label, onChange }: FireButtonPro
   return (
     <button
       type="button"
-      className={`pointer-events-auto flex flex-col items-center justify-center gap-0.5 rounded-full border-2 text-white shadow-md select-none touch-none transition-transform ${bgClass} ${
-        compact ? 'h-14 w-14 sm:h-16 sm:w-16' : 'h-18 w-18'
-      } ${isFiring ? 'scale-92' : ''}`}
       aria-label={label}
       onPointerDown={(e) => {
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         pointerIdRef.current = e.pointerId;
-        setIsFiring(true);
+        setPressed(true);
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(12);
+          } catch {
+            // Ignore vibration failures on unsupported devices
+          }
+        }
         onChange(true);
       }}
       onPointerUp={(e) => {
@@ -174,9 +227,23 @@ function FireButton({ bgClass, compact = false, label, onChange }: FireButtonPro
           resetFire();
         }
       }}
+      onLostPointerCapture={() => {
+        if (pointerIdRef.current !== null) {
+          resetFire();
+        }
+      }}
+      className="pointer-events-auto p-3 select-none touch-none"
     >
-      <Crosshair className={compact ? 'h-5 w-5' : 'h-6 w-6'} />
-      <span className="font-display text-[10px] font-bold tracking-wide">{label}</span>
+      <div
+        ref={btnRef}
+        style={{ opacity: 0.82 }}
+        className={`pointer-events-none flex flex-col items-center justify-center gap-0.5 rounded-full border-2 text-white shadow-lg transition-transform ${bgClass} ${
+          compact ? 'h-16 w-16 sm:h-18 sm:w-18' : 'h-20 w-20 sm:h-22 sm:w-22'
+        }`}
+      >
+        <Crosshair className={compact ? 'h-5 w-5 sm:h-6 sm:w-6' : 'h-7 w-7'} />
+        <span className="font-display text-[10px] font-bold tracking-wide">{label}</span>
+      </div>
     </button>
   );
 }
@@ -236,8 +303,8 @@ export function TouchControls({
 
   if (dualPlayer) {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-1.5 z-30 flex items-end justify-between px-1.5 sm:bottom-3 sm:px-3">
-        <div className="flex items-end gap-1.5 sm:gap-2.5">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between px-1 pb-1 sm:px-2.5 sm:pb-2.5">
+        <div className="flex items-end">
           <JoystickPad
             accentHex="#D93829"
             compact
@@ -245,21 +312,25 @@ export function TouchControls({
             ariaLabel="Joystick Người chơi 1"
             onChange={emitP1Joy}
           />
-          <FireButton
-            bgClass="border-[#991B1B] bg-[#D93829] hover:bg-[#B91C1C]"
-            compact
-            label="BẮN 1"
-            onChange={emitP1Fire}
-          />
+          <div className="mb-10 -ml-1 sm:mb-12 sm:ml-0">
+            <FireButton
+              bgClass="border-[#991B1B] bg-[#D93829]/90"
+              compact
+              label="BẮN 1"
+              onChange={emitP1Fire}
+            />
+          </div>
         </div>
 
-        <div className="flex items-end gap-1.5 sm:gap-2.5">
-          <FireButton
-            bgClass="border-[#1E3A8A] bg-[#2563EB] hover:bg-[#1D4ED8]"
-            compact
-            label="BẮN 2"
-            onChange={emitP2Fire}
-          />
+        <div className="flex items-end">
+          <div className="mb-10 -mr-1 sm:mb-12 sm:mr-0">
+            <FireButton
+              bgClass="border-[#1E3A8A] bg-[#2563EB]/90"
+              compact
+              label="BẮN 2"
+              onChange={emitP2Fire}
+            />
+          </div>
           <JoystickPad
             accentHex="#2563EB"
             compact
@@ -273,18 +344,20 @@ export function TouchControls({
   }
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-1.5 z-30 flex items-end justify-between px-2 sm:bottom-3.5 sm:px-4">
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between px-1.5 pb-1.5 sm:px-4 sm:pb-3">
       <JoystickPad
         accentHex="#D93829"
         rotatedLandscape={rotatedLandscape}
         ariaLabel="Cần điều khiển Joystick"
         onChange={emitP1Joy}
       />
-      <FireButton
-        bgClass="border-[#991B1B] bg-[#D93829] hover:bg-[#B91C1C]"
-        label="BẮN"
-        onChange={emitP1Fire}
-      />
+      <div className="pb-2 pr-1 sm:pb-3 sm:pr-2">
+        <FireButton
+          bgClass="border-[#991B1B] bg-[#D93829]/90"
+          label="BẮN"
+          onChange={emitP1Fire}
+        />
+      </div>
     </div>
   );
 }

@@ -6,7 +6,15 @@ export class HostSimulation {
   world: GameWorldState;
   private seats = new Map<
     string,
-    { input: ClientInputState; seq: number; action: number; held: boolean; pulse: boolean; last: number }
+    {
+      input: ClientInputState;
+      seq: number;
+      pendingSeq: number;
+      action: number;
+      held: boolean;
+      pulse: boolean;
+      last: number;
+    }
   >();
   private timer?: ReturnType<typeof setInterval>;
   private accumulator = 0;
@@ -15,16 +23,55 @@ export class HostSimulation {
   frameMs = 0;
   gaps = 0;
   inputs = 0;
+  private players: PlayerSeed[];
+  private config: MatchConfig;
   constructor(
     players: PlayerSeed[],
     config: MatchConfig,
     private publish: (m: Packet) => void,
-    private hz = players.length >= 8 ? 12 : players.length >= 5 ? 15 : 20,
+    private hz = players.length >= 8 ? 20 : players.length >= 5 ? 30 : 40,
   ) {
-    this.world = createWorld(players, config);
-    for (const p of players)
-      this.seats.set(p.id, { input: neutral, seq: 0, action: 0, held: false, pulse: false, last: 0 });
+    this.players = players.map((p) => ({ ...p }));
+    this.config = { ...config };
+    this.world = createWorld(this.players, this.config);
+    for (const p of this.players)
+      this.seats.set(p.id, {
+        input: neutral,
+        seq: 0,
+        pendingSeq: 0,
+        action: 0,
+        held: false,
+        pulse: false,
+        last: 0,
+      });
     if (!Number.isFinite(hz) || hz < 1 || hz > 60) throw RangeError('snapshot rate');
+  }
+  rematch() {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    const activeIds = new Set(this.world.tanks.map((t) => t.id));
+    const remainingPlayers = this.players.filter((p) => activeIds.has(p.id));
+    if (remainingPlayers.length < 2) return false;
+    const nextTick = Math.max(this.world.tick + 1, 1);
+    const nextWorld = createWorld(remainingPlayers, this.config, 1);
+    nextWorld.tick = nextTick;
+    this.world = nextWorld;
+    this.seats.clear();
+    for (const p of remainingPlayers) {
+      this.seats.set(p.id, {
+        input: neutral,
+        seq: 0,
+        pendingSeq: 0,
+        action: 0,
+        held: false,
+        pulse: false,
+        last: 0,
+      });
+    }
+    this.accumulator = 0;
+    this.elapsed = 0;
+    this.start();
+    return true;
   }
   accept(id: string, m: Record<string, unknown>) {
     const s = this.seats.get(id);
@@ -35,9 +82,9 @@ export class HostSimulation {
       s.held = m.down;
       return true;
     }
-    if (m.type !== 'input' || m.seq <= s.seq || !inputOK(m.input)) return false;
-    this.gaps += m.seq - s.seq - 1;
-    s.seq = m.seq;
+    if (m.type !== 'input' || m.seq <= s.pendingSeq || !inputOK(m.input)) return false;
+    this.gaps += m.seq - s.pendingSeq - 1;
+    s.pendingSeq = m.seq;
     s.input = { ...m.input };
     s.last = performance.now();
     this.inputs++;
@@ -75,8 +122,9 @@ export class HostSimulation {
       this.accumulator -= 1000 / 60;
       const inputs: Record<string, ClientInputState> = {};
       for (const [id, s] of this.seats) {
-        const active = performance.now() - s.last < 500;
+        const active = performance.now() - s.last < 650;
         inputs[id] = { ...(active ? s.input : neutral), fire: s.pulse || (active && s.held) };
+        s.seq = s.pendingSeq;
         s.pulse = false;
       }
       const round = this.world.roundNumber;

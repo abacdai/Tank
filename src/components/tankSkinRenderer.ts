@@ -14,6 +14,9 @@ const WEAPON_TINT: Record<PowerUpType, string> = {
   MISSILE: '#2563EB',
   GATLING: '#374151',
   SHIELD: '#059669',
+  MINE: '#B45309',
+  PHASE_BOMB: '#7C3AED',
+  SPEED: '#0891B2',
 };
 
 export type ParticleShape = 'circle' | 'rect' | 'ring' | 'star' | 'snow' | 'bolt';
@@ -1494,6 +1497,75 @@ export function drawThemedBullet(
     ctx.fillStyle = ownerSkin === 'santa' ? '#E0F2FE' : '#374151';
     ctx.beginPath();
     ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  if (b.kind === 'mine') {
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * (b.selfGrace > 0 ? 5 : 10));
+    // Subtle armed danger ring
+    if (b.selfGrace <= 0) {
+      ctx.strokeStyle = `rgba(220, 38, 38, ${0.18 + pulse * 0.22})`;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 20, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    // Spikes
+    ctx.strokeStyle = '#1C2026';
+    ctx.lineWidth = 2.2;
+    for (let s = 0; s < 6; s += 1) {
+      const a = (s * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 5, Math.sin(a) * 5);
+      ctx.lineTo(Math.cos(a) * 10.5, Math.sin(a) * 10.5);
+      ctx.stroke();
+    }
+    // Steel body
+    ctx.fillStyle = '#374151';
+    ctx.strokeStyle = '#1C2026';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Blinking armed light
+    ctx.fillStyle = b.selfGrace > 0 ? '#F59E0B' : pulse > 0.45 ? '#EF4444' : '#7F1D1D';
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  if (b.kind === 'phase_bomb') {
+    const spin = timeSec * 7;
+    const glow = 0.8 + 0.2 * Math.sin(timeSec * 14);
+    ctx.fillStyle = 'rgba(124, 58, 237, 0.22)';
+    ctx.beginPath();
+    ctx.arc(0, 0, b.radius + 5 * glow, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#22D3EE';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, b.radius + 2.2, spin, spin + Math.PI * 1.3);
+    ctx.stroke();
+
+    ctx.fillStyle = '#7C3AED';
+    ctx.strokeStyle = '#EDE9FE';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#67E8F9';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     return;

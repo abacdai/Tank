@@ -65,6 +65,9 @@ const WEAPON_VI_NAME: Record<PowerUpType, string> = {
   MISSILE: 'Tên lửa',
   GATLING: 'Súng máy',
   SHIELD: 'Khiên',
+  MINE: 'Mìn',
+  PHASE_BOMB: 'Bom xuyên',
+  SPEED: 'Tăng tốc',
 };
 
 export default function App() {
@@ -162,6 +165,7 @@ export default function App() {
   // Throttled HUD mirror of world state
   const [hudWorld, setHudWorld] = useState<GameWorldState | null>(null);
   const lastLanHudSigRef = useRef<string>('');
+  const lastP2PHudSigRef = useRef<string>('');
   const lastSentInputRef = useRef<{
     ts: number;
     digitalKey: string;
@@ -425,7 +429,8 @@ export default function App() {
       } else if (msg.type === 'room:error') {
         setLobbyError(msg.message);
       } else if (msg.type === 'world:snapshot') {
-        const prevMaze = worldRef.current?.maze;
+        const prevWorld = worldRef.current;
+        const prevMaze = prevWorld?.maze;
         const nextWorld: GameWorldState | null = msg.world.maze
           ? (msg.world as GameWorldState)
           : prevMaze
@@ -433,6 +438,11 @@ export default function App() {
             : null;
         if (!nextWorld) return;
 
+        if (prevWorld && nextWorld.tick < prevWorld.tick) {
+          snapshotBufferRef.current?.clear();
+          predictorRef.current?.reset();
+          seqRef.current = 0;
+        }
         worldRef.current = nextWorld;
         snapshotBufferRef.current?.push(
           nextWorld,
@@ -664,8 +674,15 @@ export default function App() {
     keyInputP1Ref.current = {...idle};
     keyInputP2Ref.current = {...idle};
     touchInputRef.current = {...idle};
+    lastP2PHudSigRef.current = '';
     seqRef.current = 0;
     setPaused(false);
+  };
+  const sanitizeP2PProfile = () => {
+    const cleanName = playerName.trim().slice(0, 24) || 'Chiến binh';
+    const cleanAvatar: AvatarId = AVATAR_LIST.some((a) => a.id === avatarId) ? avatarId : 'commander';
+    const cleanSkin: TankSkinId = TANK_SKINS.some((s) => s.id === skinId) ? skinId : 'classic';
+    return { name: cleanName, avatarId: cleanAvatar, skinId: cleanSkin };
   };
   const createP2PClient = (config: MatchConfig) => {
     resetP2P();
@@ -678,6 +695,10 @@ export default function App() {
         if (frame.type === 'map') {
           snapshotBufferRef.current?.clear();
           predictorRef.current?.reset();
+          eventQueueRef.current = [];
+          seqRef.current = 0;
+          lastP2PHudSigRef.current = '';
+          setPaused(false);
           setPlayMode('p2p');
           setScreen('PLAYING');
         }
@@ -686,7 +707,16 @@ export default function App() {
           snapshotBufferRef.current?.push(world, frame.time, performance.now(), frame.ack);
           predictorRef.current?.reconcile(world, client.id, frame.ack[client.id]);
         }
-        setHudWorld({...world});
+        const hudSig = `${frame.type}|${world.roundNumber}|${world.phase}|${world.tanks
+          .map(
+            (t) =>
+              `${t.id}:${t.score}:${t.alive ? 1 : 0}:${t.activePowerUp ?? ''}:${t.hasShield ? 1 : 0}:${(t.speedTimer ?? 0) > 0 ? 1 : 0}`
+          )
+          .join(',')}`;
+        if (hudSig !== lastP2PHudSigRef.current) {
+          lastP2PHudSigRef.current = hudSig;
+          setHudWorld({ ...world, tanks: world.tanks.map((t) => ({ ...t })) });
+        }
       },
       exit: reason => {
         resetP2P();
@@ -703,7 +733,7 @@ export default function App() {
   const connectP2P = (config: MatchConfig, code?: string) => {
     if (session.current) return;
     const client = createP2PClient(config);
-    client.connect({ name: playerName, avatarId, skinId }, code);
+    client.connect(sanitizeP2PProfile(), code);
   };
   const connectOfflineGuest = (offerToken: string) => {
     if (session.current) return;
@@ -714,7 +744,7 @@ export default function App() {
       powerUpsEnabled: true,
       friendlyFire: true,
     });
-    void client.joinOfflineOffer({ name: playerName, avatarId, skinId }, offerToken);
+    void client.joinOfflineOffer(sanitizeP2PProfile(), offerToken);
   };
   useEffect(() => {
     const leave = () => session.current?.close();
@@ -786,9 +816,10 @@ export default function App() {
       }
       latestLanInputRef.current = p1;
       if (myPlayerIdRef.current) {
-        localInputsRef.current = { ...localInputsRef.current, [myPlayerIdRef.current]: p1, p1 };
+        localInputsRef.current[myPlayerIdRef.current] = p1;
+        localInputsRef.current.p1 = p1;
       } else {
-        localInputsRef.current = { p1 };
+        localInputsRef.current.p1 = p1;
       }
 
       const digitalKey = `${p1.up ? 1 : 0}${p1.down ? 1 : 0}${p1.left ? 1 : 0}${p1.right ? 1 : 0}${p1.fire ? 1 : 0}`;
@@ -798,9 +829,9 @@ export default function App() {
       const prev = lastSentInputRef.current;
       const digitalChanged = digitalKey !== prev.digitalKey;
       const joyReset = joyX === 0 && joyY === 0 && (prev.joyX !== 0 || prev.joyY !== 0);
-      const joyMoved = Math.abs(joyX - prev.joyX) > 0.04 || Math.abs(joyY - prev.joyY) > 0.04;
+      const joyMoved = Math.abs(joyX - prev.joyX) > 0.03 || Math.abs(joyY - prev.joyY) > 0.03;
 
-      if (digitalChanged || joyReset || (joyMoved && now - prev.ts >= 32)) {
+      if (digitalChanged || joyReset || (joyMoved && now - prev.ts >= 16)) {
         lastSentInputRef.current = { ts: now, digitalKey, joyX, joyY };
         const isActive =
           p1.up || p1.down || p1.left || p1.right || p1.fire || Math.hypot(joyX, joyY) > 0.14;
@@ -811,7 +842,7 @@ export default function App() {
     }
   }, [playMode, sendWs]);
 
-  // 20Hz LAN input keepalive while holding keys/joystick (+ trailing idle packets for packet-loss safety)
+  // 30Hz LAN input keepalive while holding keys/joystick (+ trailing idle packets for packet-loss safety)
   useEffect(() => {
     if (screen !== 'PLAYING' || playMode !== 'lan' || paused) return;
 
@@ -835,7 +866,7 @@ export default function App() {
 
       seqRef.current += 1;
       sendWs({ type: 'input:update', input: inp, seq: seqRef.current });
-    }, 50);
+    }, 33);
 
     return () => clearInterval(timer);
   }, [screen, playMode, paused, sendWs]);
@@ -1250,6 +1281,8 @@ export default function App() {
                           <span className="text-[#D97706]">
                             {WEAPON_VI_NAME[selfTank.activePowerUp]}
                           </span>
+                        ) : (selfTank.speedTimer ?? 0) > 0 ? (
+                          <span className="text-[#0891B2]">Tăng tốc</span>
                         ) : selfTank.hasShield ? (
                           <span className="text-[#059669]">Khiên</span>
                         ) : (
@@ -1312,6 +1345,9 @@ export default function App() {
                               {WEAPON_VI_NAME[tank.activePowerUp]}
                             </span>
                           )}
+                          {(tank.speedTimer ?? 0) > 0 && (
+                            <span className="font-semibold text-[#0891B2]">Tốc độ</span>
+                          )}
                           {tank.hasShield && !tank.activePowerUp && (
                             <span className="font-semibold text-[#059669]">Khiên</span>
                           )}
@@ -1327,19 +1363,11 @@ export default function App() {
               )}
             </div>
 
-            <div className="pointer-events-auto flex shrink-0 items-center gap-2">
-              {hudWorld && (
-                <span className="hidden rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2.5 py-1.5 font-mono-tabular text-xs font-semibold text-[#4B5563] sm:inline-block">
-                  {hudWorld.gameMode === 'classic'
-                    ? `Hiệp ${hudWorld.roundNumber}`
-                    : GAME_MODE_LABELS[hudWorld.gameMode]}{' '}
-                  · Đích {hudWorld.config.targetScore}
-                </span>
-              )}
+            <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
               {p2p && <P2PBadge session={p2p} />}
               {playMode === 'lan' && pingMs !== null && (
                 <span
-                  className={`rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2 py-1 font-mono-tabular text-[11px] font-bold sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                  className={`rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/90 px-2 py-1 font-mono-tabular text-[11px] font-bold sm:px-2.5 sm:py-1.5 sm:text-xs ${
                     pingMs < 60
                       ? 'text-[#059669]'
                       : pingMs < 130
@@ -1350,37 +1378,10 @@ export default function App() {
                   {pingMs} ms
                 </span>
               )}
-              {playMode === 'lan' && currentRoom && (
-                <span className="hidden rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-2.5 py-1.5 font-mono-tabular text-xs font-bold text-[#1C2026] md:inline-block">
-                  Phòng #{currentRoom.code}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setTouchMode((t) => !t)}
-                className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
-                  touchMode
-                    ? 'border-[#1C2026] bg-[#1C2026] text-white'
-                    : 'border-[#1C2026]/15 bg-[#FAF8F4] text-[#1C2026] hover:bg-white'
-                }`}
-                aria-label="Bật/Tắt Joystick"
-                title="Bật/Tắt Joystick"
-              >
-                <Gamepad2 className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setMuted(soundFx.toggleMute())}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] text-[#1C2026] hover:bg-white transition-colors"
-                aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-                title="Âm thanh (M)"
-              >
-                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-              </button>
               <button
                 type="button"
                 onClick={() => setPaused((p) => !p)}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] text-[#1C2026] hover:bg-white transition-colors"
+                className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/95 text-[#1C2026] shadow-sm transition-colors hover:bg-white"
                 aria-label="Tạm dừng"
                 title="Tạm dừng (Esc)"
               >
@@ -1440,6 +1441,33 @@ export default function App() {
                     <Play className="h-4 w-4 fill-current" />
                     <span>Tiếp Tục</span>
                   </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMuted(soundFx.toggleMute())}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                        !muted
+                          ? 'border-[#1C2026]/20 bg-white text-[#1C2026]'
+                          : 'border-[#1C2026]/15 bg-[#EAE5DA]/70 text-[#6B7280]'
+                      }`}
+                    >
+                      {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                      <span>{muted ? 'Âm thanh: Tắt' : 'Âm thanh: Bật'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTouchMode((t) => !t)}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                        touchMode
+                          ? 'border-[#1C2026]/20 bg-white text-[#1C2026]'
+                          : 'border-[#1C2026]/15 bg-[#EAE5DA]/70 text-[#6B7280]'
+                      }`}
+                    >
+                      <Gamepad2 className="h-4 w-4" />
+                      <span>{touchMode ? 'Cảm ứng: Bật' : 'Cảm ứng: Tắt'}</span>
+                    </button>
+                  </div>
 
                   {!p2p && playMode !== 'lan' && (
                     <button
@@ -1520,7 +1548,22 @@ export default function App() {
                 </div>
 
                 <div className="mt-6 flex flex-col gap-2.5">
-                  {p2p ? null : playMode !== 'lan' ? (
+                  {p2p ? (
+                    p2p.host ? (
+                      <button
+                        type="button"
+                        onClick={() => p2p.rematch()}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D93829] py-2.5 text-sm font-bold text-white hover:bg-[#B91C1C]"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                        <span>Tái Đấu (Chủ Phòng)</span>
+                      </button>
+                    ) : (
+                      <p className="py-1 text-center text-xs font-medium text-[#6B7280]">
+                        Đang chờ chủ phòng tái đấu...
+                      </p>
+                    )
+                  ) : playMode !== 'lan' ? (
                     <button
                       type="button"
                       onClick={() =>

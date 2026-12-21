@@ -72,6 +72,12 @@ export class P2PClient {
   private pendingPeer?: Peer;
   private closed = false;
   private deadline = 0;
+  private lastInputSentAt = 0;
+  private lastDigitalKey = '';
+  private lastJoyX = 0;
+  private lastJoyY = 0;
+  private onVisibility?: () => void;
+  autoAccept = true;
   constructor(
     private hooks: Hooks,
     public config: MatchConfig,
@@ -117,13 +123,24 @@ export class P2PClient {
   }
   private startLoop() {
     clearInterval(this.timer);
+    if (!this.onVisibility && typeof document !== 'undefined') {
+      this.onVisibility = () => {
+        if (document.visibilityState === 'visible' && !this.closed && !this.offline) {
+          this.last = performance.now();
+          if (this.ws?.readyState === 1) {
+            this.send({ type: 'beat' });
+          }
+        }
+      };
+      document.addEventListener('visibilitychange', this.onVisibility);
+    }
     this.timer = setInterval(() => {
       if (this.closed) return;
       const now = performance.now();
-      if (!this.offline && (now - this.last > 11000 || (this.deadline && now > this.deadline)))
+      if (!this.offline && (now - this.last > 45000 || (this.deadline && now > this.deadline)))
         return this.close('Máy chủ hoặc chủ phòng không phản hồi.');
       if (this.phase === 'PLAYING') this.transmit();
-      if (++this.beat % 20 === 0) {
+      if (++this.beat % 30 === 0) {
         if (!this.offline && this.ws?.readyState === 1) this.send({ type: 'beat' });
         const count = this.sim?.inputs ?? this.seq;
         this.rates = `${this.frames} snapshots/s · ${count - this.previousInputs} inputs/s`;
@@ -131,7 +148,7 @@ export class P2PClient {
         this.frames = 0;
         this.hooks.refresh();
       }
-    }, 50);
+    }, 33);
   }
   private makeOfflineId(prefix: string) {
     return `${prefix}${Math.random().toString(36).slice(2, 6)}`;
@@ -173,6 +190,7 @@ export class P2PClient {
         this.status();
       },
       180000,
+      [],
     );
     return peer;
   }
@@ -346,10 +364,11 @@ export class P2PClient {
       void this.startOfflineHost(profile);
     };
     if (!code) {
-      fallbackTimer = setTimeout(fallbackToOffline, 800);
+      fallbackTimer = setTimeout(fallbackToOffline, 3500);
     }
     ws.onopen = () => {
       if (fellBack) return;
+      this.last = performance.now();
       this.send(code ? { type: 'join', profile, code } : { type: 'create', profile });
     };
     ws.onerror = () => {
@@ -426,6 +445,13 @@ export class P2PClient {
     }
     if (this.phase === 'STARTING' || this.phase === 'PLAYING' || this.phase === 'ENDED') return;
     if (me.status === 'pending') return;
+    if (this.host && this.autoAccept) {
+      for (const member of members.slice(1)) {
+        if (member.status === 'pending' && this.members.filter((m) => m.status !== 'pending').length < capacity) {
+          this.accept(member.id);
+        }
+      }
+    }
     for (const member of this.host ? members.slice(1) : members.slice(0, 1)) {
       const id = member.id;
       if (member.status === 'pending' || this.peers.has(id)) continue;
@@ -495,6 +521,26 @@ export class P2PClient {
     this.send({ type: 'lock', token: this.token });
     this.hooks.refresh();
   }
+  rematch() {
+    if (!this.host || this.phase !== 'ENDED' || !this.sim || this.closed) return false;
+    this.seq = 0;
+    this.action = 0;
+    this.input = idle;
+    this.lastDigitalKey = '';
+    this.lastJoyX = 0;
+    this.lastJoyY = 0;
+    this.lastInputSentAt = 0;
+    this.lastEvent = -1;
+    this.deadline = 0;
+    this.phase = 'STARTING';
+    const started = this.sim.rematch();
+    if (!started) {
+      this.phase = 'ENDED';
+      return false;
+    }
+    this.hooks.refresh();
+    return true;
+  }
   private broadcast(m: Packet) {
     for (const p of this.peers.values()) p.send(m);
   }
@@ -513,7 +559,8 @@ export class P2PClient {
     this.hooks.render(world, f);
   }
   private receive(id: string, m: Record<string, unknown>, fast: boolean) {
-    if (this.closed || this.phase === 'ENDED') return;
+    if (this.closed) return;
+    if (this.phase === 'ENDED' && (fast || m.type !== 'map')) return;
     if (this.host) {
       if (this.phase === 'PLAYING' && (fast ? m.type === 'input' : m.type === 'fire'))
         this.sim?.accept(id, m);
@@ -536,8 +583,17 @@ export class P2PClient {
     if (!decoded) return;
     const { frame, world } = decoded;
     if (!world.tanks.some((t) => t.id === this.id) || !world.tanks.some((t) => t.id === id)) return;
-    if (frame.type === 'map') this.phase = 'STARTING';
-    else this.gaps += Math.max(0, Math.floor((frame.tick - this.tick) / 3) - 1);
+    if (frame.type === 'map') {
+      this.phase = 'STARTING';
+      this.seq = 0;
+      this.action = 0;
+      this.input = idle;
+      this.lastDigitalKey = '';
+      this.lastJoyX = 0;
+      this.lastJoyY = 0;
+      this.lastInputSentAt = 0;
+      this.lastEvent = -1;
+    } else this.gaps += Math.max(0, Math.floor((frame.tick - this.tick) / 3) - 1);
     this.render(world, frame);
   }
   control(input: ClientInputState) {
@@ -548,7 +604,25 @@ export class P2PClient {
       else this.broadcast(action);
     }
     this.input = input;
-    if (this.host) this.transmit();
+    const digitalKey = `${input.up ? 1 : 0}${input.down ? 1 : 0}${input.left ? 1 : 0}${input.right ? 1 : 0}${input.fire ? 1 : 0}`;
+    const joyX = input.joyX ?? 0;
+    const joyY = input.joyY ?? 0;
+    const now = performance.now();
+    const digitalChanged = digitalKey !== this.lastDigitalKey;
+    const joyReset = joyX === 0 && joyY === 0 && (this.lastJoyX !== 0 || this.lastJoyY !== 0);
+    const joyMoved = Math.abs(joyX - this.lastJoyX) > 0.03 || Math.abs(joyY - this.lastJoyY) > 0.03;
+    if (
+      this.host ||
+      digitalChanged ||
+      joyReset ||
+      (joyMoved && now - this.lastInputSentAt >= 16)
+    ) {
+      this.lastDigitalKey = digitalKey;
+      this.lastJoyX = joyX;
+      this.lastJoyY = joyY;
+      this.lastInputSentAt = now;
+      this.transmit();
+    }
   }
   private transmit() {
     const m = { type: 'input' as const, seq: ++this.seq, input: this.input };
@@ -561,6 +635,10 @@ export class P2PClient {
     this.closed = true;
     this.phase = reason ? 'ERROR' : 'DISCONNECTED';
     clearInterval(this.timer);
+    if (this.onVisibility && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibility);
+      this.onVisibility = undefined;
+    }
     this.sim?.stop();
     this.sim = undefined;
     this.world = undefined;

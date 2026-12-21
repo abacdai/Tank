@@ -1,6 +1,6 @@
 {
-  "name": "AZ Tank Local Arena",
-  "description": "Game đấu xe tăng mê cung AZ Tank kinh điển với chế độ chơi trực tuyến Local qua cùng điểm phát sóng Wi-Fi/Hotspot không cần Internet.",
+  "name": "Mr Thank",
+  "description": "game dau xe tang",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

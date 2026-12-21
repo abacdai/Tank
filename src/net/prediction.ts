@@ -40,6 +40,9 @@ export class TankPredictor {
   private lastAlive = false;
   private cachedMazeRef: MazeData | null = null;
   private cachedPolyEdges: PolyEdge[] = [];
+  private lastStepMoved = false;
+  private lastStepTurned = false;
+  private lastTurnRate = 0;
 
   reset(): void {
     this.predictedTank = null;
@@ -53,6 +56,9 @@ export class TankPredictor {
     this.lastAlive = false;
     this.cachedMazeRef = null;
     this.cachedPolyEdges = [];
+    this.lastStepMoved = false;
+    this.lastStepTurned = false;
+    this.lastTurnRate = 0;
   }
 
   private getPolyEdges(maze: MazeData): PolyEdge[] {
@@ -119,6 +125,9 @@ export class TankPredictor {
         joyY: input.joyY ?? 0,
       };
 
+      const prevX = this.predictedTank.x;
+      const prevY = this.predictedTank.y;
+      const prevAngle = this.predictedTank.angle;
       stepTankMovement(
         this.predictedTank,
         cleanInput,
@@ -126,6 +135,11 @@ export class TankPredictor {
         FIXED_SIM_DT,
         polyEdges
       );
+      const movedSq = (this.predictedTank.x - prevX) ** 2 + (this.predictedTank.y - prevY) ** 2;
+      const dAng = shortestAngleDiff(prevAngle, this.predictedTank.angle);
+      this.lastStepMoved = movedSq > 0.0004;
+      this.lastStepTurned = Math.abs(dAng) > 0.0001;
+      this.lastTurnRate = dAng / FIXED_SIM_DT;
 
       this.pendingInputs.push({
         seq,
@@ -224,11 +238,15 @@ export class TankPredictor {
     if (!this.predictedTank || !this.predictedTank.alive || !fallbackServerTank.alive) {
       return fallbackServerTank;
     }
+    const subDt = Math.min(Math.max(this.accumulator, 0), FIXED_SIM_DT);
+    const subX = this.lastStepMoved ? this.predictedTank.vx * subDt : 0;
+    const subY = this.lastStepMoved ? this.predictedTank.vy * subDt : 0;
+    const subAng = this.lastStepTurned ? this.lastTurnRate * subDt : 0;
     return {
       ...fallbackServerTank,
-      x: this.predictedTank.x + this.errorX,
-      y: this.predictedTank.y + this.errorY,
-      angle: normalizeAngle(this.predictedTank.angle + this.errorAngle),
+      x: this.predictedTank.x + subX + this.errorX,
+      y: this.predictedTank.y + subY + this.errorY,
+      angle: normalizeAngle(this.predictedTank.angle + subAng + this.errorAngle),
       vx: this.predictedTank.vx,
       vy: this.predictedTank.vy,
     };

@@ -42,7 +42,7 @@ const label: Record<Phase, string> = {
   DISCONNECTED: 'Chưa kết nối',
   CONNECTING: 'Đang kết nối…',
   IN_LOBBY: 'Chờ người chơi',
-  WAITING: 'Chờ chủ phòng duyệt…',
+  WAITING: 'Đang vào phòng…',
   NEGOTIATING: 'Đang kết nối WebRTC…',
   CONNECTED: 'Đã kết nối',
   STARTING: 'Đang bắt đầu…',

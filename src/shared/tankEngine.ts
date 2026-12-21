@@ -599,6 +599,7 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
       cooldown: 0,
       recoil: 0,
       invulnerableTimer: 0.6,
+      speedTimer: 0,
     };
   });
 
@@ -695,6 +696,7 @@ export function startNextRound(world: GameWorldState): void {
     tank.cooldown = 0.25;
     tank.recoil = 0;
     tank.invulnerableTimer = 0.6;
+    tank.speedTimer = 0;
   });
 }
 
@@ -1074,6 +1076,13 @@ export function computeBotInput(
     const dx = bot.x - b.x;
     const dy = bot.y - b.y;
     const dSq = dx * dx + dy * dy;
+    if (b.kind === 'mine') {
+      if (dSq < 68 * 68 && dSq < threatDistSq) {
+        threatDistSq = dSq;
+        threatBullet = b;
+      }
+      continue;
+    }
     const approaching = dx * b.vx + dy * b.vy > 0;
     if (dSq < threatDistSq && approaching) {
       threatDistSq = dSq;
@@ -1136,8 +1145,12 @@ export function computeBotInput(
   let steerAngle = bot.angle;
 
   if (threatBullet) {
-    const bAngle = Math.atan2(threatBullet.vy, threatBullet.vx);
-    steerAngle = bAngle + Math.PI / 2;
+    if (threatBullet.kind === 'mine') {
+      steerAngle = Math.atan2(bot.y - threatBullet.y, bot.x - threatBullet.x);
+    } else {
+      const bAngle = Math.atan2(threatBullet.vy, threatBullet.vx);
+      steerAngle = bAngle + Math.PI / 2;
+    }
     input.up = true;
   } else if (directEnemySight && nearestDistSq < 350 * 350 && world.gameMode !== 'ctf') {
     steerAngle = Math.atan2(nearestEnemy.y - bot.y, nearestEnemy.x - bot.x);
@@ -1169,7 +1182,11 @@ export function computeBotInput(
       Math.abs(normalizeAngle(Math.atan2(nearestEnemy.y - bot.y, nearestEnemy.x - bot.x) - bot.angle)) < 0.25
     ) {
       input.fire = true;
-    } else if (bot.activePowerUp === 'MISSILE') {
+    } else if (
+      bot.activePowerUp === 'MISSILE' ||
+      bot.activePowerUp === 'PHASE_BOMB' ||
+      (bot.activePowerUp === 'MINE' && nearestDistSq < 180 * 180)
+    ) {
       input.fire = true;
     } else if (bot.botDifficulty === 'hard' && Math.random() < 0.03) {
       const muzzleDist = BARREL_LENGTH + 6;
@@ -1331,6 +1348,84 @@ function fireWeapon(
     return;
   }
 
+  if (tank.activePowerUp === 'MINE') {
+    tank.cooldown = 0.55;
+    tank.recoil = 0.4;
+    tank.powerUpAmmo -= 1;
+    if (tank.powerUpAmmo <= 0) tank.activePowerUp = null;
+
+    const dropDist = 14;
+    const rawX = tank.x - Math.cos(tank.angle) * dropDist;
+    const rawY = tank.y - Math.sin(tank.angle) * dropDist;
+    const mineRadius = 8;
+    const mx = clamp(rawX, mineRadius + WALL_THICKNESS / 2 + 2, world.maze.width - mineRadius - WALL_THICKNESS / 2 - 2);
+    const my = clamp(rawY, mineRadius + WALL_THICKNESS / 2 + 2, world.maze.height - mineRadius - WALL_THICKNESS / 2 - 2);
+
+    world.bullets.push({
+      id: genId('b'),
+      ownerId: tank.id,
+      color: tank.color,
+      kind: 'mine',
+      x: mx,
+      y: my,
+      vx: 0,
+      vy: 0,
+      radius: mineRadius,
+      ttl: 18,
+      maxTtl: 18,
+      bounces: 0,
+      selfGrace: 1.4,
+      targetId: null,
+    });
+    events.push({
+      id: genId('ev'),
+      type: 'shot',
+      x: mx,
+      y: my,
+      angle: tank.angle,
+      color: tank.color,
+      skinId: tank.skinId,
+    });
+    return;
+  }
+
+  if (tank.activePowerUp === 'PHASE_BOMB') {
+    tank.cooldown = 0.55;
+    tank.recoil = 1;
+    tank.powerUpAmmo -= 1;
+    if (tank.powerUpAmmo <= 0) tank.activePowerUp = null;
+
+    const speed = BULLET_SPEED * 0.96;
+    const bx = tank.x + Math.cos(tank.angle) * BARREL_LENGTH;
+    const by = tank.y + Math.sin(tank.angle) * BARREL_LENGTH;
+    world.bullets.push({
+      id: genId('b'),
+      ownerId: tank.id,
+      color: tank.color,
+      kind: 'phase_bomb',
+      x: bx,
+      y: by,
+      vx: Math.cos(tank.angle) * speed,
+      vy: Math.sin(tank.angle) * speed,
+      radius: 6.5,
+      ttl: 2.6,
+      maxTtl: 2.6,
+      bounces: 0,
+      selfGrace: 0.22,
+      targetId: null,
+    });
+    events.push({
+      id: genId('ev'),
+      type: 'shot',
+      x: bx,
+      y: by,
+      angle: tank.angle,
+      color: tank.color,
+      skinId: tank.skinId,
+    });
+    return;
+  }
+
   if (activeOwnedBullets >= tank.maxBullets) {
     return;
   }
@@ -1451,7 +1546,16 @@ function spawnPowerUp(world: GameWorldState, polyEdges: PolyEdge[]): void {
   if (!world.config.powerUpsEnabled) return;
   if (world.powerUps.length >= 4) return;
 
-  const types: PowerUpType[] = ['LASER', 'TRIPLE', 'MISSILE', 'GATLING', 'SHIELD'];
+  const types: PowerUpType[] = [
+    'LASER',
+    'TRIPLE',
+    'MISSILE',
+    'GATLING',
+    'SHIELD',
+    'MINE',
+    'PHASE_BOMB',
+    'SPEED',
+  ];
   const chosenType = types[Math.floor(Math.random() * types.length)];
 
   for (let attempt = 0; attempt < 18; attempt += 1) {
@@ -1542,6 +1646,7 @@ export function stepWorld(
         tank.hasShield = false;
         tank.cooldown = 0.25;
         tank.invulnerableTimer = 1.6;
+        tank.speedTimer = 0;
       }
     }
   }
@@ -1604,9 +1709,12 @@ export function stepWorld(
       if (dSq <= (TANK_RADIUS + 16) ** 2) {
         if (pu.type === 'SHIELD') {
           tank.hasShield = true;
+        } else if (pu.type === 'SPEED') {
+          tank.speedTimer = 6.0;
         } else {
           tank.activePowerUp = pu.type;
-          tank.powerUpAmmo = pu.type === 'GATLING' ? 14 : pu.type === 'TRIPLE' ? 3 : pu.type === 'LASER' ? 2 : 2;
+          tank.powerUpAmmo =
+            pu.type === 'GATLING' ? 14 : pu.type === 'TRIPLE' ? 3 : pu.type === 'LASER' ? 2 : 2;
         }
         events.push({
           id: genId('ev'),
@@ -1838,6 +1946,35 @@ export function stepWorld(
   return events;
 }
 
+function detonateArea(
+  world: GameWorldState,
+  x: number,
+  y: number,
+  radius: number,
+  color: TankColorId,
+  ownerTank: TankState | undefined,
+  events: GameEvent[]
+): void {
+  events.push({
+    id: genId('ev'),
+    type: 'explosion',
+    x,
+    y,
+    color,
+    skinId: ownerTank?.skinId,
+  });
+  const rSq = (radius + TANK_RADIUS) ** 2;
+  for (const tank of world.tanks) {
+    if (!tank.alive) continue;
+    if (ownerTank && tank.id === ownerTank.id && !world.config.friendlyFire) continue;
+    if (ownerTank && areAllies(world, ownerTank, tank)) continue;
+    const dSq = (tank.x - x) ** 2 + (tank.y - y) ** 2;
+    if (dSq <= rSq) {
+      damageTank(world, tank, events, ownerTank);
+    }
+  }
+}
+
 function stepBulletsOnly(
   world: GameWorldState,
   dt: number,
@@ -1849,12 +1986,68 @@ function stepBulletsOnly(
     b.ttl -= dt;
     if (b.selfGrace > 0) b.selfGrace = Math.max(0, b.selfGrace - dt);
 
+    const ownerTank = world.tanks.find((t) => t.id === b.ownerId);
+
     if (b.ttl <= 0) {
+      if (b.kind === 'phase_bomb') {
+        detonateArea(world, b.x, b.y, 46, b.color, ownerTank, events);
+      }
       world.bullets.splice(i, 1);
       continue;
     }
 
-    const ownerTank = world.tanks.find((t) => t.id === b.ownerId);
+    if (b.kind === 'mine') {
+      let triggered = false;
+      for (const tank of world.tanks) {
+        if (!tank.alive) continue;
+        if (tank.id === b.ownerId && b.selfGrace > 0) continue;
+        if (tank.id === b.ownerId && !world.config.friendlyFire) continue;
+        if (ownerTank && areAllies(world, ownerTank, tank)) continue;
+        const dSq = (tank.x - b.x) ** 2 + (tank.y - b.y) ** 2;
+        if (dSq <= (TANK_RADIUS + b.radius) ** 2) {
+          triggered = true;
+          break;
+        }
+      }
+      if (triggered) {
+        detonateArea(world, b.x, b.y, 54, b.color, ownerTank, events);
+        world.bullets.splice(i, 1);
+      }
+      continue;
+    }
+
+    if (b.kind === 'phase_bomb') {
+      const nx = b.x + b.vx * dt;
+      const ny = b.y + b.vy * dt;
+      let hitTank = false;
+      for (const tank of world.tanks) {
+        if (!tank.alive) continue;
+        if (tank.id === b.ownerId && b.selfGrace > 0) continue;
+        if (tank.id === b.ownerId && !world.config.friendlyFire) continue;
+        if (ownerTank && areAllies(world, ownerTank, tank)) continue;
+        const segRes = segmentCircleDistanceSq(b.x, b.y, nx, ny, tank.x, tank.y);
+        if (segRes.distSq <= (TANK_RADIUS + b.radius) ** 2) {
+          hitTank = true;
+          break;
+        }
+      }
+      const hitOuterRect =
+        nx <= b.radius + 1 ||
+        nx >= world.maze.width - b.radius - 1 ||
+        ny <= b.radius + 1 ||
+        ny >= world.maze.height - b.radius - 1;
+      const hitOuterPoly = polyEdges.length > 0 && !isPointInsidePolygon(nx, ny, polyEdges, b.radius + 1);
+      if (hitTank || hitOuterRect || hitOuterPoly) {
+        const bx = clamp(nx, b.radius + 1, world.maze.width - b.radius - 1);
+        const by = clamp(ny, b.radius + 1, world.maze.height - b.radius - 1);
+        detonateArea(world, bx, by, 46, b.color, ownerTank, events);
+        world.bullets.splice(i, 1);
+      } else {
+        b.x = nx;
+        b.y = ny;
+      }
+      continue;
+    }
 
     if (b.kind === 'missile' && b.ttl < b.maxTtl - 0.35) {
       const enemies = world.tanks.filter(
@@ -1960,6 +2153,13 @@ export function stepTankMovement(
   dt: number,
   polyEdges: PolyEdge[] = buildPolygonEdges(maze.polygonBoundary)
 ): void {
+  if ((tank.speedTimer ?? 0) > 0) {
+    tank.speedTimer = Math.max(0, (tank.speedTimer ?? 0) - dt);
+  }
+  const boostActive = (tank.speedTimer ?? 0) > 0;
+  const speedMult = boostActive ? 1.52 : 1;
+  const turnMult = boostActive ? 1.28 : 1;
+
   const joyX = inp.joyX ?? 0;
   const joyY = inp.joyY ?? 0;
   const joyMag = Math.hypot(joyX, joyY);
@@ -1968,7 +2168,7 @@ export function stepTankMovement(
   if (joyMag > 0.14) {
     const targetAngle = Math.atan2(joyY, joyX);
     const angleDiff = normalizeAngle(targetAngle - tank.angle);
-    const maxTurn = TANK_TURN_SPEED * 1.85 * dt;
+    const maxTurn = TANK_TURN_SPEED * turnMult * 1.85 * dt;
     if (Math.abs(angleDiff) <= maxTurn) {
       tank.angle = targetAngle;
     } else {
@@ -1980,14 +2180,14 @@ export function stepTankMovement(
     let turn = 0;
     if (inp.left) turn -= 1;
     if (inp.right) turn += 1;
-    tank.angle = normalizeAngle(tank.angle + turn * TANK_TURN_SPEED * dt);
+    tank.angle = normalizeAngle(tank.angle + turn * TANK_TURN_SPEED * turnMult * dt);
 
     if (inp.up) thrust += 1;
     if (inp.down) thrust -= TANK_REVERSE_MULT;
   }
 
-  tank.vx = Math.cos(tank.angle) * TANK_SPEED * thrust;
-  tank.vy = Math.sin(tank.angle) * TANK_SPEED * thrust;
+  tank.vx = Math.cos(tank.angle) * TANK_SPEED * speedMult * thrust;
+  tank.vy = Math.sin(tank.angle) * TANK_SPEED * speedMult * thrust;
 
   tank.x += tank.vx * dt;
   tank.y += tank.vy * dt;

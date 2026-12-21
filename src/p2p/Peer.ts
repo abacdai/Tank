@@ -1,6 +1,10 @@
 import { obj, version, type Signal, type Packet } from './protocol.ts';
+export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 export class Peer {
-  pc = new RTCPeerConnection({ iceServers: [] });
+  pc: RTCPeerConnection;
   private channels = new Map<string, RTCDataChannel>();
   private queue: RTCIceCandidate[] = [];
   private closed = false;
@@ -24,8 +28,10 @@ export class Peer {
     private receive: (m: Record<string, unknown>, fast: boolean) => void,
     private ready: () => void,
     private lost: (reason: string) => void,
-    private connectTimeoutMs = 20000,
+    private connectTimeoutMs = 25000,
+    iceServers: RTCIceServer[] = DEFAULT_ICE_SERVERS,
   ) {
+    this.pc = new RTCPeerConnection({ iceServers });
     const p = this.pc;
     p.onicecandidate = ({ candidate: c }) => {
       if (c?.candidate && !this.closed)
@@ -41,7 +47,7 @@ export class Peer {
     this.timer = setInterval(() => {
       const now = performance.now();
       this.recovering = this.open && (now - this.last > 3500 || p.connectionState === 'disconnected');
-      if (now - this.last > (this.open ? 9000 : this.connectTimeoutMs)) this.fail('ICE timeout');
+      if (now - this.last > (this.open ? 12000 : this.connectTimeoutMs)) this.fail('ICE timeout');
       else if (this.open) this.send({ type: 'ping', time: now });
     }, 1000);
     if (host) {
@@ -109,7 +115,7 @@ export class Peer {
         this.epoch = now;
         this.limit = 0;
       }
-      if (++this.limit > 240 || typeof e.data !== 'string' || e.data.length > 64000)
+      if (++this.limit > 450 || typeof e.data !== 'string' || e.data.length > 64000)
         return this.fail('Packet limit');
       try {
         const m: unknown = JSON.parse(e.data);

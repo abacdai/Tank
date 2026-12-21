@@ -167,14 +167,25 @@ export function signaling() {
       }
     });
   });
+  let pingTick = 0;
   const timer = setInterval(() => {
     const now = Date.now();
-    for (const [ws, t] of seen) if (now - t > 12000) ws.terminate();
+    const shouldPing = ++pingTick % 10 === 0;
+    for (const [ws, t] of seen) {
+      if (now - t > 45000) ws.terminate();
+      else if (shouldPing && ws.readyState === 1) {
+        try {
+          ws.ping();
+        } catch {
+          // Ignore transient ping error
+        }
+      }
+    }
     for (const [ip, t] of attempts) if (now - t[t.length - 1] > 60000) attempts.delete(ip);
     for (const r of rooms.values()) {
       if (now > r.expires) reject(r.host.ws, 'Phòng đã hết hạn.');
       for (const s of r.seats.values())
-        if (s.member.status !== 'ready' && now - s.at > 45000) reject(s.ws, 'Hết thời gian kết nối LAN.');
+        if (s.member.status !== 'ready' && now - s.at > 120000) reject(s.ws, 'Hết thời gian kết nối LAN.');
     }
   }, 2000);
   timer.unref();

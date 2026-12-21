@@ -657,6 +657,31 @@ class SoundEffects {
       return;
     }
 
+    if (powerUp === 'MINE') {
+      // Tactical metallic arming clicks + low lock tone
+      this.playTone(ctx, 'square', 220, 180, now, 0.06, 0.08);
+      this.playTone(ctx, 'square', 330, 260, now + 0.075, 0.06, 0.08);
+      this.playTone(ctx, 'triangle', 150, 110, now + 0.14, 0.13, 0.14);
+      return;
+    }
+
+    if (powerUp === 'PHASE_BOMB') {
+      // Ethereal rising-falling plasma phase warble
+      this.playTone(ctx, 'sine', 340, 980, now, 0.14, 0.11);
+      this.playTone(ctx, 'triangle', 680, 320, now + 0.1, 0.2, 0.1);
+      this.playNoiseBurst(ctx, now + 0.04, 0.18, 'bandpass', 1100, 2400, 0.06, 2.8, 0.02);
+      return;
+    }
+
+    if (powerUp === 'SPEED') {
+      // Bright turbo whoosh + ascending boost notes
+      this.playNoiseBurst(ctx, now, 0.24, 'bandpass', 480, 2800, 0.12, 1.8, 0.02);
+      [587.33, 880, 1174.66, 1567.98].forEach((freq, i) => {
+        this.playTone(ctx, 'sawtooth', freq, freq * 1.12, now + i * 0.038, 0.1, 0.06);
+      });
+      return;
+    }
+
     // Default joyful ascending chime with octave sparkle
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {

@@ -5,11 +5,11 @@ import type {
   TankState,
 } from '../shared/gameTypes.ts';
 
-export const SNAPSHOT_BUFFER_SIZE = 5;
-export const DEFAULT_INTERP_DELAY_MS = 100;
-export const MIN_INTERP_DELAY_MS = 60;
-export const MAX_INTERP_DELAY_MS = 200;
-export const MAX_EXTRAPOLATION_MS = 100;
+export const SNAPSHOT_BUFFER_SIZE = 6;
+export const DEFAULT_INTERP_DELAY_MS = 50;
+export const MIN_INTERP_DELAY_MS = 28;
+export const MAX_INTERP_DELAY_MS = 130;
+export const MAX_EXTRAPOLATION_MS = 65;
 
 const TELEPORT_SNAP_DIST_SQ = 120 * 120;
 
@@ -110,17 +110,21 @@ export class SnapshotBuffer {
         this.jitterMs += (instantJitter - this.jitterMs) * 0.25;
 
         const targetDelay = clamp(
-          this.avgIntervalMs * 2 + this.jitterMs * 1.5,
+          this.avgIntervalMs * 1.35 + this.jitterMs * 1.2,
           MIN_INTERP_DELAY_MS,
           MAX_INTERP_DELAY_MS
         );
-        this.interpDelayMs += (targetDelay - this.interpDelayMs) * 0.15;
+        this.interpDelayMs += (targetDelay - this.interpDelayMs) * 0.2;
       }
     }
 
-    // On round change, drop older round snapshots so entities never interpolate across mazes/spawns
-    if (prev && prev.world.roundNumber !== cloned.roundNumber) {
+    // On round change or rematch tick reset, drop older snapshots so entities never interpolate across resets
+    if (
+      prev &&
+      (prev.world.roundNumber !== cloned.roundNumber || serverTime < prev.serverTime - 500)
+    ) {
       this.buffer = [];
+      this.clockOffsetMs = sampleOffset;
     }
 
     // Ignore stale out-of-order snapshots

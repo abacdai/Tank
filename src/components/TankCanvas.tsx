@@ -94,6 +94,9 @@ const POWERUP_LABELS: Record<PowerUpType, { full: string; color: string }> = {
   MISSILE: { full: 'Tên Lửa Tầm Nhiệt!', color: '#2563EB' },
   GATLING: { full: 'Súng Máy!', color: '#374151' },
   SHIELD: { full: 'Khiên Bảo Vệ!', color: '#059669' },
+  MINE: { full: 'Mìn Nổ!', color: '#B45309' },
+  PHASE_BOMB: { full: 'Bom Xuyên Tường!', color: '#7C3AED' },
+  SPEED: { full: 'Tăng Tốc!', color: '#0891B2' },
 };
 
 export function TankCanvas({
@@ -458,15 +461,23 @@ export function TankCanvas({
     };
 
     resizeCanvas();
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && canvas.parentElement
+        ? new ResizeObserver(() => resizeCanvas())
+        : null;
+    if (resizeObserver && canvas.parentElement) {
+      resizeObserver.observe(canvas.parentElement);
+    }
     window.addEventListener('resize', resizeCanvas);
 
-    const tick = (now: number) => {
+    const tick = (rafNow: number) => {
       rafId = requestAnimationFrame(tick);
+      const now = performance.now();
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+      void rafNow;
 
-      resizeCanvas();
       const world = worldRef.current;
       const {
         mode: currMode,
@@ -485,14 +496,14 @@ export function TankCanvas({
 
       if (hitstopRef.current > 0) {
         hitstopRef.current = Math.max(0, hitstopRef.current - dt);
-        if (currMode === 'remote') {
-          const sampled = snapBufRef?.current?.sample(now);
-          if (sampled) renderWorld = sampled;
-        }
-      } else if (!isPaused && (currMode === 'local' || currMode === 'attract')) {
-        const events = stepWorld(world, localInputsRef.current, dt);
-        if (events.length > 0) {
-          eventQueueRef.current.push(...events);
+      }
+
+      if (!isPaused && (currMode === 'local' || currMode === 'attract')) {
+        if (hitstopRef.current <= 0) {
+          const events = stepWorld(world, localInputsRef.current, dt);
+          if (events.length > 0) {
+            eventQueueRef.current.push(...events);
+          }
         }
       } else if (currMode === 'remote') {
         const snapBuf = snapBufRef?.current ?? null;
@@ -767,9 +778,9 @@ export function TankCanvas({
       ctx.fillRect(0, 0, viewW, viewH);
 
       const compactView = viewW < 720 || viewH < 460;
-      const topPad = currMode === 'attract' ? 16 : compactView ? 48 : 68;
-      const sidePad = compactView ? 10 : 24;
-      const bottomPad = compactView ? 12 : 24;
+      const topPad = currMode === 'attract' ? 16 : compactView ? 42 : 60;
+      const sidePad = compactView ? 8 : 20;
+      const bottomPad = compactView ? 8 : 20;
       const availW = Math.max(200, viewW - sidePad * 2);
       const availH = Math.max(180, viewH - topPad - bottomPad);
 
@@ -1136,7 +1147,40 @@ export function TankCanvas({
           ctx.stroke();
         }
 
+        if ((tank.speedTimer ?? 0) > 0) {
+          const pulse = 0.55 + Math.sin(timeSec * 16) * 0.2;
+          ctx.save();
+          ctx.strokeStyle = '#06B6D4';
+          ctx.fillStyle = 'rgba(6, 182, 212, 0.14)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([7, 5]);
+          ctx.lineDashOffset = -timeSec * 40;
+          ctx.globalAlpha = pulse;
+          ctx.beginPath();
+          ctx.arc(0, 0, TANK_RADIUS + (tank.hasShield ? 10 : 7), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+
         ctx.rotate(tank.angle);
+        if ((tank.speedTimer ?? 0) > 0) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(6, 182, 212, 0.85)';
+          ctx.lineWidth = 2;
+          ctx.lineCap = 'round';
+          const streakShift = (timeSec * 40) % 10;
+          ctx.beginPath();
+          ctx.moveTo(-TANK_RADIUS - 2, -6);
+          ctx.lineTo(-TANK_RADIUS - 10 - streakShift * 0.6, -6);
+          ctx.moveTo(-TANK_RADIUS - 3, 0);
+          ctx.lineTo(-TANK_RADIUS - 13 - streakShift * 0.7, 0);
+          ctx.moveTo(-TANK_RADIUS - 2, 6);
+          ctx.lineTo(-TANK_RADIUS - 10 - streakShift * 0.6, 6);
+          ctx.stroke();
+          ctx.restore();
+        }
         drawTankVehicle(ctx, tank.skinId ?? 'classic', pal, tank.recoil, tank.activePowerUp, timeSec);
         ctx.restore();
 
@@ -1212,6 +1256,7 @@ export function TankCanvas({
     return () => {
       cancelAnimationFrame(rafId);
       soundFx.stopEngine();
+      resizeObserver?.disconnect();
       window.removeEventListener('resize', resizeCanvas);
     };
   }, [worldRef, eventQueueRef, localInputsRef]);
@@ -1361,6 +1406,59 @@ function drawPowerUpCanvasIcon(
     ctx.moveTo(-3.2, 0.2);
     ctx.lineTo(-0.7, 2.8);
     ctx.lineTo(3.6, -2.4);
+    ctx.stroke();
+  } else if (type === 'MINE') {
+    ctx.strokeStyle = '#1C2026';
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 5, Math.sin(a) * 5);
+      ctx.lineTo(Math.cos(a) * 8.5, Math.sin(a) * 8.5);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#374151';
+    ctx.strokeStyle = '#1C2026';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 6.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#EF4444';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (type === 'PHASE_BOMB') {
+    ctx.strokeStyle = '#22D3EE';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#1C2026';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#E0E7FF';
+    ctx.beginPath();
+    ctx.arc(-1.6, -1.6, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (type === 'SPEED') {
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#1C2026';
+    ctx.lineWidth = 1.3;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(1.5, -8.5);
+    ctx.lineTo(-5.5, 1);
+    ctx.lineTo(-0.5, 1);
+    ctx.lineTo(-2, 8.5);
+    ctx.lineTo(5.8, -1.2);
+    ctx.lineTo(0.8, -1.2);
+    ctx.closePath();
+    ctx.fill();
     ctx.stroke();
   }
   ctx.restore();

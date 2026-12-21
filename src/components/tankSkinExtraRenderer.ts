@@ -7,6 +7,9 @@ const WEAPON_TINT: Record<PowerUpType, string> = {
   MISSILE: '#2563EB',
   GATLING: '#374151',
   SHIELD: '#059669',
+  MINE: '#B45309',
+  PHASE_BOMB: '#7C3AED',
+  SPEED: '#0891B2',
 };
 
 function drawGenericWeaponTip(

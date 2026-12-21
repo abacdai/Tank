@@ -5,7 +5,7 @@ const nums = (o: Record<string, unknown>, keys: string) =>
 const array = (a: unknown, max: number, valid: (o: Record<string, unknown>) => boolean) =>
   Array.isArray(a) && a.length <= max && a.every((x) => obj(x) && valid(x));
 const one = (v: unknown, list: readonly string[]) => typeof v === 'string' && list.includes(v);
-const powers = ['LASER', 'TRIPLE', 'MISSILE', 'GATLING', 'SHIELD'];
+const powers = ['LASER', 'TRIPLE', 'MISSILE', 'GATLING', 'SHIELD', 'MINE', 'PHASE_BOMB', 'SPEED'];
 const point = (v: Record<string, unknown>) => nums(v, 'x y');
 const grid = (v: unknown) =>
   Array.isArray(v) &&
@@ -83,6 +83,7 @@ export function decode(
         typeof t.alive === 'boolean' &&
         typeof t.hasShield === 'boolean' &&
         (t.activePowerUp === null || one(t.activePowerUp, powers)) &&
+        (t.speedTimer === undefined || (typeof t.speedTimer === 'number' && Number.isFinite(t.speedTimer) && t.speedTimer >= 0)) &&
         nums(t, 'x y vx vy angle score powerUpAmmo maxBullets cooldown recoil invulnerableTimer'),
     ) ||
     !Array.isArray(w.tanks) ||
@@ -103,7 +104,7 @@ export function decode(
         Number(b.radius) > 0 &&
         text(b.id, 128) &&
         text(b.ownerId) &&
-        one(b.kind, ['standard', 'triple', 'gatling', 'missile']) &&
+        one(b.kind, ['standard', 'triple', 'gatling', 'missile', 'mine', 'phase_bomb']) &&
         one(b.color, TANK_COLOR_ORDER),
     ) ||
     !array(w.powerUps, 64, (p) => nums(p, 'x y bobPhase') && one(p.type, powers) && text(p.id, 128))

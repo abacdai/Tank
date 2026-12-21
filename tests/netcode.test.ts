@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { ClientInputState, GameWorldState, TankState } from '../src/shared/gameTypes.ts';
-import { TANK_RADIUS, createWorld, stepWorld } from '../src/shared/tankEngine.ts';
+import { TANK_RADIUS, createWorld, stepTankMovement, stepWorld } from '../src/shared/tankEngine.ts';
 import {
   MAX_EXTRAPOLATION_MS,
   MAX_INTERP_DELAY_MS,
@@ -159,13 +159,16 @@ function testSnapshotBufferInterpolationAndSnap(): void {
   assert.equal(s1.tanks[1].x, 100);
   assert.equal(s2.tanks[1].x, 140);
 
-  // Extrapolation capped at MAX_EXTRAPOLATION_MS (100ms)
+  // Extrapolation capped at MAX_EXTRAPOLATION_MS (65ms)
   const overTime = 1040 + delay + 250; // 250ms past latest
   const extrap = buf2.sample(overTime);
   assert.ok(extrap !== null);
   assert.equal(buf2.getStats().extrapolatingMs, MAX_EXTRAPOLATION_MS);
-  // vx=100 px/s * 0.1s = +10px from s2.x (140) => 150px
-  assert.ok(Math.abs(extrap.tanks[1].x - 150) < 0.1, `Expected clamped extrap x=150, got ${extrap.tanks[1].x}`);
+  const expectedExtrapX = 140 + 100 * (MAX_EXTRAPOLATION_MS / 1000);
+  assert.ok(
+    Math.abs(extrap.tanks[1].x - expectedExtrapX) < 0.1,
+    `Expected clamped extrap x=${expectedExtrapX}, got ${extrap.tanks[1].x}`
+  );
 
   // Death / respawn snap: if prev tank was dead and next tank is alive far away, snap immediately
   const bufDeath = new SnapshotBuffer();
@@ -205,6 +208,17 @@ function testSnapshotBufferInterpolationAndSnap(): void {
     jStats.interpDelayMs > MIN_INTERP_DELAY_MS && jStats.interpDelayMs <= MAX_INTERP_DELAY_MS,
     `Expected widened adaptive interpDelay under jitter, got ${jStats.interpDelayMs}`
   );
+
+  // Rematch tick reset flushes old buffer instead of dropping fresh snapshots
+  const rematchBuf = new SnapshotBuffer();
+  const lateWorld = makeBaseWorld(1);
+  lateWorld.tanks[1].x = 111;
+  rematchBuf.push(lateWorld, 5000, 5000);
+  const resetWorld = makeBaseWorld(1);
+  resetWorld.tanks[1].x = 333;
+  rematchBuf.push(resetWorld, 16.67, 5020);
+  assert.equal(rematchBuf.getStats().bufferSize, 1);
+  assert.equal(rematchBuf.sample(5020)?.tanks[1].x, 333);
 }
 
 function testClientPredictionAndReconciliation(): void {
@@ -314,8 +328,81 @@ function testNetSimParsingAndLoss(): void {
   sim.dispose();
 }
 
+function testNewPowerUps(): void {
+  const idle: ClientInputState = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    fire: false,
+    joyX: 0,
+    joyY: 0,
+  };
+
+  // 1. SPEED increases movement distance identically in stepTankMovement
+  const wSpeed = makeBaseWorld(1);
+  wSpeed.maze.walls = [];
+  const tNormal = { ...wSpeed.tanks[0], x: 100, y: 100, angle: 0, speedTimer: 0 };
+  const tBoost = { ...wSpeed.tanks[0], x: 100, y: 100, angle: 0, speedTimer: 3.0 };
+  const drive: ClientInputState = { ...idle, up: true };
+  stepTankMovement(tNormal, drive, wSpeed.maze, FIXED_SIM_DT);
+  stepTankMovement(tBoost, drive, wSpeed.maze, FIXED_SIM_DT);
+  assert.ok(tBoost.x - 100 > (tNormal.x - 100) * 1.45, 'SPEED boost must move ~1.52x faster');
+  assert.ok((tBoost.speedTimer ?? 0) < 3.0, 'SPEED timer must decrement each step');
+
+  // 2. MINE drops behind tank and triggers AoE explosion on enemy contact
+  const wMine = makeBaseWorld(1);
+  wMine.maze.walls = [];
+  wMine.tanks[0].x = 200;
+  wMine.tanks[0].y = 200;
+  wMine.tanks[0].angle = 0;
+  wMine.tanks[0].activePowerUp = 'MINE';
+  wMine.tanks[0].powerUpAmmo = 1;
+  wMine.tanks[0].cooldown = 0;
+  wMine.tanks[0].invulnerableTimer = 0;
+  wMine.tanks[1].invulnerableTimer = 0;
+  wMine.tanks[1].x = 400;
+  wMine.tanks[1].y = 400;
+  stepWorld(wMine, { p1: { ...idle, fire: true }, p2: idle }, FIXED_SIM_DT);
+  assert.equal(wMine.bullets.length, 1);
+  assert.equal(wMine.bullets[0].kind, 'mine');
+  wMine.tanks[1].x = wMine.bullets[0].x;
+  wMine.tanks[1].y = wMine.bullets[0].y;
+  const mineEvents = stepWorld(wMine, { p1: idle, p2: idle }, FIXED_SIM_DT);
+  assert.equal(wMine.bullets.length, 0, 'MINE should detonate and clear itself');
+  assert.ok(mineEvents.some((e) => e.type === 'explosion'), 'MINE must emit explosion event');
+  assert.equal(wMine.tanks[1].alive, false, 'Enemy inside MINE AoE must be destroyed');
+
+  // 3. PHASE_BOMB passes straight through an interior maze wall
+  const wPhase = makeBaseWorld(1);
+  wPhase.maze.walls = [{ x: 250, y: 120, w: 12, h: 160 }];
+  wPhase.tanks[0].x = 200;
+  wPhase.tanks[0].y = 200;
+  wPhase.tanks[0].angle = 0;
+  wPhase.tanks[0].activePowerUp = 'PHASE_BOMB';
+  wPhase.tanks[0].powerUpAmmo = 1;
+  wPhase.tanks[0].cooldown = 0;
+  wPhase.tanks[0].invulnerableTimer = 0;
+  wPhase.tanks[1].invulnerableTimer = 0;
+  wPhase.tanks[1].x = 340;
+  wPhase.tanks[1].y = 200;
+  stepWorld(wPhase, { p1: { ...idle, fire: true }, p2: idle }, FIXED_SIM_DT);
+  assert.equal(wPhase.bullets[0]?.kind, 'phase_bomb');
+  let passedWall = false;
+  for (let i = 0; i < 40; i += 1) {
+    stepWorld(wPhase, { p1: idle, p2: idle }, FIXED_SIM_DT);
+    if (wPhase.bullets[0] && wPhase.bullets[0].x > 270) {
+      passedWall = true;
+    }
+    if (!wPhase.tanks[1].alive) break;
+  }
+  assert.ok(passedWall, 'PHASE_BOMB must travel straight through the interior wall');
+  assert.equal(wPhase.tanks[1].alive, false, 'PHASE_BOMB must hit enemy behind wall');
+}
+
 testShortestAngleInterpolation();
 testSnapshotBufferInterpolationAndSnap();
 testClientPredictionAndReconciliation();
 testNetSimParsingAndLoss();
+testNewPowerUps();
 console.log('ALL NETCODE UNIT TESTS PASSED');

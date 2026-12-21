@@ -374,7 +374,7 @@ export const TANK_SKINS: TankSkinMeta[] = [
   { id: 'zeppelin_air', name: 'Khí Cầu Zeppelin', category: 'machine', effectLabel: 'Khói động cơ tầng mây', bulletLabel: 'Bom khí cầu bạc', killLabel: 'Nổ khinh khí cầu bạc', soundProfile: 'jet' },
 ];
 
-export type PowerUpType = 'LASER' | 'TRIPLE' | 'MISSILE' | 'GATLING' | 'SHIELD';
+export type PowerUpType = 'LASER' | 'TRIPLE' | 'MISSILE' | 'GATLING' | 'SHIELD' | 'MINE' | 'PHASE_BOMB' | 'SPEED';
 
 export interface WallRect {
   x: number;
@@ -425,9 +425,10 @@ export interface TankState {
   cooldown: number;
   recoil: number;
   invulnerableTimer: number;
+  speedTimer?: number;
 }
 
-export type BulletKind = 'standard' | 'triple' | 'gatling' | 'missile';
+export type BulletKind = 'standard' | 'triple' | 'gatling' | 'missile' | 'mine' | 'phase_bomb';
 
 export interface BulletState {
   id: string;

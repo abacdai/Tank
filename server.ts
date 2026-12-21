@@ -72,6 +72,7 @@ function serializeWorldForSnapshot(
       recoil: round2(t.recoil),
       invulnerableTimer: round2(t.invulnerableTimer),
       respawnTimer: t.respawnTimer !== undefined ? round2(t.respawnTimer) : undefined,
+      speedTimer: t.speedTimer ? round2(t.speedTimer) : undefined,
     })),
     bullets: world.bullets.map((b) => ({
       ...b,
@@ -128,6 +129,7 @@ interface ServerRoom {
   players: Array<RoomPlayerInfo & { clientId: string | null }>;
   inputs: Record<string, ClientInputState>;
   pendingFire: Record<string, boolean>;
+  pendingSeq: Record<string, number>;
   lastProcessedSeq: Record<string, number>;
   world: GameWorldState;
   lastStepAt: number;
@@ -316,6 +318,7 @@ function removeClientFromRoom(client: ConnectedClient): void {
     room.players.splice(idx, 1);
     delete room.inputs[client.id];
     delete room.pendingFire[client.id];
+    delete room.pendingSeq[client.id];
     delete room.lastProcessedSeq[client.id];
 
     if (room.world.phase !== 'WAITING') {
@@ -411,6 +414,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       players: [player],
       inputs: {},
       pendingFire: {},
+      pendingSeq: {},
       lastProcessedSeq: {},
       world: createInitialWaitingWorld([player], config),
       lastStepAt: Date.now(),
@@ -687,6 +691,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     room.world = createWorld(seeds, room.config, 1);
     room.inputs = {};
     room.pendingFire = {};
+    room.pendingSeq = {};
     room.lastProcessedSeq = {};
     room.pendingEvents = [];
     room.lastSentRound = room.world.roundNumber;
@@ -696,7 +701,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
 
     const snap: ServerMessage = {
       type: 'world:snapshot',
-      serverTime: Date.now(),
+      serverTime: round2((room.world.tick * 1000) / 60),
       lastProcessedSeq: { ...room.lastProcessedSeq },
       world: serializeWorldForSnapshot(room.world, true),
       events: [],
@@ -715,11 +720,11 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
   if (msg.type === 'input:update') {
     const incomingSeq = Number(msg.seq ?? 0);
     if (Number.isFinite(incomingSeq) && incomingSeq > 0) {
-      const prevSeq = room.lastProcessedSeq[client.id] ?? 0;
+      const prevSeq = room.pendingSeq[client.id] ?? 0;
       if (incomingSeq <= prevSeq) {
         return;
       }
-      room.lastProcessedSeq[client.id] = incomingSeq;
+      room.pendingSeq[client.id] = incomingSeq;
     }
 
     const rawJx = Number(msg.input?.joyX ?? 0);
@@ -767,6 +772,9 @@ setInterval(() => {
         const latchedFire = room.pendingFire[cid];
         stepInputs[cid] = latchedFire ? { ...inp, fire: true } : inp;
         room.pendingFire[cid] = false;
+        if (room.pendingSeq[cid] !== undefined) {
+          room.lastProcessedSeq[cid] = room.pendingSeq[cid];
+        }
       }
       for (const [cid, latched] of Object.entries(room.pendingFire)) {
         if (latched && !stepInputs[cid]) {
@@ -815,17 +823,22 @@ setInterval(() => {
 
       const payloadStr = JSON.stringify({
         type: 'world:snapshot',
-        serverTime: Date.now(),
+        serverTime: round2((room.world.tick * 1000) / 60),
         lastProcessedSeq: { ...room.lastProcessedSeq },
         world: worldPayload,
         events: room.pendingEvents,
       } satisfies ServerMessage);
       room.pendingEvents = [];
 
+      const mustDeliver = includeMaze || phaseChanged;
       for (const p of room.players) {
         if (p.clientId) {
           const c = clients.get(p.clientId);
-          if (c && c.ws.readyState === WebSocket.OPEN) {
+          if (
+            c &&
+            c.ws.readyState === WebSocket.OPEN &&
+            (mustDeliver || c.ws.bufferedAmount < 65536)
+          ) {
             c.ws.send(payloadStr);
           }
         }
@@ -837,7 +850,7 @@ setInterval(() => {
       }
     }
   }
-}, 16);
+}, 8);
 
 function startUdpDiscoveryBeacon(): void {
   try {
@@ -938,10 +951,15 @@ async function startServer(): Promise<void> {
     const endpoint = path === '/p2p' ? p2p : path === '/ws' ? wss : null;
     if (!endpoint) { if (IS_PRODUCTION) socket.destroy(); return; }
     if (endpoint === p2p && req.headers.origin) {
+      const stripDefaultPort = (host: string) => host.replace(/:(80|443)$/, '').toLowerCase();
       const fwdHost = String(req.headers['x-forwarded-host'] ?? '').split(',')[0].trim();
-      const allowedHosts = [req.headers.host, fwdHost].filter(Boolean);
-      const allowedOrigins = allowedHosts.flatMap((h) => [`http://${h}`, `https://${h}`]);
-      if (!allowedOrigins.includes(req.headers.origin)) return socket.destroy();
+      const allowedHosts = new Set([req.headers.host, fwdHost].filter(Boolean).map((h) => stripDefaultPort(String(h))));
+      try {
+        const originHost = stripDefaultPort(new URL(req.headers.origin).host);
+        if (!allowedHosts.has(originHost)) return socket.destroy();
+      } catch {
+        return socket.destroy();
+      }
     }
     endpoint.handleUpgrade(req, socket, head, ws => endpoint.emit('connection', ws, req));
   });
