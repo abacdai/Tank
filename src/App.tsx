@@ -1753,6 +1753,8 @@ export default function App() {
             <VictoryTributeModal
               world={hudWorld}
               isLocalMulti={playMode === 'duel2p'}
+              localTankId={focusTankId}
+              showTouchControls={touchMode}
               canRematch={
                 p2p
                   ? p2p.host

@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, RotateCcw, SkipForward, Trophy } from 'lucide-react';
-import type { GameWorldState, TankColorId, TankSkinId } from '../shared/gameTypes.ts';
+import type {
+  ClientInputState,
+  GameWorldState,
+  TankColorId,
+  TankSkinId,
+} from '../shared/gameTypes.ts';
 import { TANK_PALETTES } from '../shared/gameTypes.ts';
 import { soundFx } from '../utils/soundFx.ts';
 import { drawTankVehicle } from './tankSkinRenderer.ts';
 import { TankSkinBadge } from './TankSkinBadge.tsx';
+import { TouchControls } from './TouchControls.tsx';
 import {
   drawCutBarrelStub,
   drawPoopDamageOverlay,
@@ -16,6 +22,8 @@ import {
 interface VictoryTributeModalProps {
   world: GameWorldState;
   isLocalMulti: boolean;
+  localTankId?: string | null;
+  showTouchControls?: boolean;
   canRematch: boolean;
   rematchLabel: string;
   waitingText?: string;
@@ -95,6 +103,8 @@ const SLOT_KEYS: Array<{
 export function VictoryTributeModal({
   world,
   isLocalMulti,
+  localTankId = null,
+  showTouchControls = false,
   canRematch,
   rematchLabel,
   waitingText,
@@ -102,31 +112,40 @@ export function VictoryTributeModal({
   onRematch,
   onBack,
 }: VictoryTributeModalProps) {
+  const [matchWorld] = useState(world);
   const [stage, setStage] = useState<'chase' | 'cutscene'>('chase');
   const [remainingCount, setRemainingCount] = useState<number>(() =>
-    Math.max(0, world.tanks.length - 1)
+    Math.max(0, matchWorld.tanks.length - 1)
   );
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const keysRef = useRef<Set<string>>(new Set());
+  const touchInputsRef = useRef<ClientInputState[]>([
+    { up: false, down: false, left: false, right: false, fire: false, joyX: 0, joyY: 0 },
+    { up: false, down: false, left: false, right: false, fire: false, joyX: 0, joyY: 0 },
+    { up: false, down: false, left: false, right: false, fire: false, joyX: 0, joyY: 0 },
+    { up: false, down: false, left: false, right: false, fire: false, joyX: 0, joyY: 0 },
+  ]);
   const fireRequestedRef = useRef(false);
   const stageRef = useRef<'chase' | 'cutscene'>('chase');
   stageRef.current = stage;
 
   const { winnerTank, loserTanks } = useMemo(() => {
-    const sorted = [...world.tanks].sort((a, b) => b.score - a.score);
+    const sorted = [...matchWorld.tanks].sort((a, b) => b.score - a.score);
     let win = sorted[0];
-    if (world.matchWinnerId) {
-      const direct = world.tanks.find((t) => t.id === world.matchWinnerId);
+    if (matchWorld.matchWinnerId) {
+      const direct = matchWorld.tanks.find((t) => t.id === matchWorld.matchWinnerId);
       if (direct) {
         win = direct;
-      } else if (world.matchWinnerId === 'red' || world.matchWinnerId === 'blue') {
-        const teamSorted = sorted.filter((t) => t.team === world.matchWinnerId);
+      } else if (matchWorld.matchWinnerId === 'red' || matchWorld.matchWinnerId === 'blue') {
+        const teamSorted = sorted.filter((t) => t.team === matchWorld.matchWinnerId);
         if (teamSorted.length > 0) win = teamSorted[0];
       }
     }
-    const losers = world.tanks.filter((t) => t.id !== win?.id);
+    const losers = matchWorld.tanks.filter((t) => t.id !== win?.id);
     return { winnerTank: win, loserTanks: losers };
-  }, [world]);
+  }, [matchWorld]);
+  const canControlWinner =
+    !!winnerTank && (isLocalMulti ? !winnerTank.isBot : winnerTank.id === localTankId);
 
   // If somehow there are no losers, jump right to the royal cutscene
   useEffect(() => {
@@ -138,9 +157,6 @@ export function VictoryTributeModal({
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       keysRef.current.add(e.code);
-      if (e.code === 'Space' || e.code === 'Enter') {
-        fireRequestedRef.current = true;
-      }
     };
     const onUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
@@ -164,7 +180,7 @@ export function VictoryTributeModal({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const tanks: TributeTank[] = world.tanks.map((t, idx) => {
+    const tanks: TributeTank[] = matchWorld.tanks.map((t, idx) => {
       const isWinner = t.id === winnerTank.id;
       const loserIdx = loserTanks.findIndex((l) => l.id === t.id);
       const totalLosers = Math.max(1, loserTanks.length);
@@ -242,29 +258,26 @@ export function VictoryTributeModal({
       const keys = keysRef.current;
       const checkKeys = (slot: number) => {
         const s = SLOT_KEYS[slot];
+        const touch = touchInputsRef.current[slot];
         return {
           mx:
             (s.right.some((k) => keys.has(k)) ? 1 : 0) -
-            (s.left.some((k) => keys.has(k)) ? 1 : 0),
+            (s.left.some((k) => keys.has(k)) ? 1 : 0) +
+            (touch.joyX ?? 0),
           my:
             (s.down.some((k) => keys.has(k)) ? 1 : 0) -
-            (s.up.some((k) => keys.has(k)) ? 1 : 0),
-          fire: s.fire.some((k) => keys.has(k)),
+            (s.up.some((k) => keys.has(k)) ? 1 : 0) +
+            (touch.joyY ?? 0),
+          fire: s.fire.some((k) => keys.has(k)) || touch.fire,
         };
       };
 
-      if (isLocalMulti) {
+      if (isLocalMulti && !t.isBot) {
         return checkKeys(t.slotIdx);
       }
 
-      if (t.isWinner) {
-        const a = checkKeys(0);
-        const b = checkKeys(1);
-        return {
-          mx: a.mx || b.mx,
-          my: a.my || b.my,
-          fire: a.fire || b.fire,
-        };
+      if (t.id === localTankId) {
+        return checkKeys(0);
       }
       return { mx: 0, my: 0, fire: false };
     };
@@ -627,7 +640,7 @@ export function VictoryTributeModal({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [world, winnerTank, loserTanks, isLocalMulti, stage]);
+  }, [matchWorld, winnerTank, loserTanks, isLocalMulti, localTankId, stage]);
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#1C120B]/88 p-2 backdrop-blur-[2px] sm:p-4">
@@ -660,20 +673,45 @@ export function VictoryTributeModal({
             <canvas
               ref={canvasRef}
               onClick={() => {
-                fireRequestedRef.current = true;
+                if (canControlWinner) fireRequestedRef.current = true;
               }}
-              className="block h-auto max-h-[76dvh] w-full cursor-crosshair object-contain"
+              className={`block h-auto max-h-[76dvh] w-full object-contain ${
+                canControlWinner ? 'cursor-crosshair' : ''
+              }`}
             />
-            <button
-              type="button"
-              onClick={() => {
-                fireRequestedRef.current = true;
-              }}
-              className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full border-2 border-[#451A03] bg-[#7C4A2D]/92 px-4 py-2 font-display text-xs font-bold text-[#FEF08A] shadow-lg active:scale-95 sm:text-sm"
-            >
-              <Crosshair className="h-4 w-4" />
-              <span>Bắn đạn &quot;Shit&quot;</span>
-            </button>
+            {canControlWinner && (
+              <button
+                type="button"
+                onClick={() => {
+                  fireRequestedRef.current = true;
+                }}
+                className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full border-2 border-[#451A03] bg-[#7C4A2D]/92 px-4 py-2 font-display text-xs font-bold text-[#FEF08A] shadow-lg active:scale-95 sm:text-sm"
+              >
+                <Crosshair className="h-4 w-4" />
+                <span>Bắn đạn &quot;Shit&quot;</span>
+              </button>
+            )}
+            {showTouchControls && (
+              <TouchControls
+                onInputChange={(input) => {
+                  touchInputsRef.current[0] = input;
+                }}
+                onP2InputChange={(input) => {
+                  touchInputsRef.current[1] = input;
+                }}
+                onP3InputChange={(input) => {
+                  touchInputsRef.current[2] = input;
+                }}
+                onP4InputChange={(input) => {
+                  touchInputsRef.current[3] = input;
+                }}
+                playerCount={
+                  isLocalMulti
+                    ? Math.min(4, matchWorld.tanks.filter((tank) => !tank.isBot).length)
+                    : 1
+                }
+              />
+            )}
           </div>
         </div>
       ) : (
