@@ -2069,7 +2069,10 @@ export function stepWorld(
     world.phaseTimer -= dt;
     stepBulletsOnly(world, dt, events, polyEdges);
     if (world.phaseTimer <= 0) {
-      const matchWinner = world.tanks.find((t) => t.score >= world.config.targetScore);
+      const finalists = world.tanks
+        .filter((t) => t.score >= world.config.targetScore)
+        .sort((a, b) => b.score - a.score);
+      const matchWinner = finalists[0];
       if (matchWinner) {
         finishMatchWithWinner(
           world,
@@ -2433,6 +2436,20 @@ export function stepWorld(
               winnerId: null,
               winnerName: null,
             });
+          }
+          if (isThroneMap) {
+            const king = world.tanks.find((t) => t.onThrone);
+            if (king) {
+              king.score += 1;
+              events.push({
+                id: genId('ev'),
+                type: 'capture',
+                x: king.x,
+                y: king.y - 12,
+                color: king.color,
+                message: '+1 CÂN HẾT!',
+              });
+            }
           }
         }
       }
