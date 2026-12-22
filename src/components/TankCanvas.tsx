@@ -27,9 +27,10 @@ import {
   getSkinKillConfig,
   getSkinTrailConfig,
 } from './tankSkinRenderer.ts';
-import { drawRoyalCrown, drawThroneDais } from './tributeArt.ts';
+import { drawCutBarrelStub, drawRoyalCrown, drawSmilingPoop, drawThroneDais } from './tributeArt.ts';
 import type { SnapshotBuffer } from '../net/snapshotBuffer.ts';
 import type { TankPredictor } from '../net/prediction.ts';
+import { computeMultiplayerTouchLayout } from './touchLayout.ts';
 
 export interface NetCanvasStats {
   interpDelayMs: number;
@@ -80,6 +81,7 @@ interface TankCanvasProps {
   predictorRef?: React.MutableRefObject<TankPredictor | null>;
   currentSeqRef?: React.MutableRefObject<number>;
   netDebugStatsRef?: React.MutableRefObject<NetCanvasStats>;
+  touchPlayerCount?: number;
 }
 
 const MAX_PARTICLES = 140;
@@ -172,6 +174,14 @@ const MAZE_THEME_STYLE: Record<
     banner: 'CÂN HẾT · Ngai vàng trên cao (Đạn bật ngược)',
     accent: '#D97706',
   },
+  tribute: {
+    backdrop: '#2C1810',
+    floor: '#F7EFE2',
+    grid: 'rgba(217, 119, 6, 0.14)',
+    wall: '#451A03',
+    banner: 'Tri Ân · Vua bắn tên lửa Shit đuổi',
+    accent: '#F59E0B',
+  },
 };
 
 export function TankCanvas({
@@ -186,6 +196,7 @@ export function TankCanvas({
   predictorRef,
   currentSeqRef,
   netDebugStatsRef,
+  touchPlayerCount = 0,
 }: TankCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const particlesRef = useRef<Particle[]>([]);
@@ -217,6 +228,7 @@ export function TankCanvas({
     predictorRef,
     currentSeqRef,
     netDebugStatsRef,
+    touchPlayerCount,
   });
   propsRef.current = {
     mode,
@@ -227,6 +239,7 @@ export function TankCanvas({
     predictorRef,
     currentSeqRef,
     netDebugStatsRef,
+    touchPlayerCount,
   };
 
   useEffect(() => {
@@ -347,7 +360,7 @@ export function TankCanvas({
               fCtx.fillRect(gx - 2, gy - 2, 4, 4);
             }
           }
-        } else if (theme === 'throne') {
+        } else if (theme === 'throne' || theme === 'tribute') {
           // Grand royal marble hall with crimson velvet carpet walkways to the center dais
           const midX = width / 2;
           const midY = height / 2;
@@ -837,10 +850,10 @@ export function TankCanvas({
               wCtx.fillRect(w.x, w.y, Math.min(8, w.w), Math.min(2.2, w.h));
             }
           }
-        } else if (theme === 'throne') {
+        } else if (theme === 'throne' || theme === 'tribute') {
           for (let i = 0; i < walls.length; i += 1) {
             const w = walls[i];
-            if (w.w >= 90 && w.h >= 70) {
+            if (theme === 'throne' && w.w >= 90 && w.h >= 70) {
               drawThroneDais(wCtx, w.x, w.y, w.w, w.h);
             } else {
               wCtx.fillStyle = '#3B1D0E';
@@ -1069,6 +1082,7 @@ export function TankCanvas({
         predictorRef: predRef,
         currentSeqRef: seqRefObj,
         netDebugStatsRef: debugStatsRef,
+        touchPlayerCount: activeTouchPlayers,
       } = propsRef.current;
 
       if (!world) return;
@@ -1492,10 +1506,18 @@ export function TankCanvas({
       ctx.fillRect(0, 0, viewW, viewH);
 
       const compactView = viewW < 720 || viewH < 460;
-      const topPad = currMode === 'attract' ? 16 : compactView ? 42 : 60;
-      const sidePad = compactView ? 8 : 20;
-      const bottomPad = compactView ? 8 : 20;
-      const availW = Math.max(200, viewW - sidePad * 2);
+      const touchInsets =
+        currMode !== 'attract' && activeTouchPlayers >= 2
+          ? computeMultiplayerTouchLayout(activeTouchPlayers, viewW, viewH).canvasInsets
+          : null;
+      const baseTopPad = currMode === 'attract' ? 16 : compactView ? 42 : 60;
+      const baseSidePad = compactView ? 8 : 20;
+      const baseBottomPad = compactView ? 8 : 20;
+      const topPad = touchInsets ? Math.max(baseTopPad, touchInsets.top) : baseTopPad;
+      const leftPad = touchInsets ? Math.max(baseSidePad, touchInsets.left) : baseSidePad;
+      const rightPad = touchInsets ? Math.max(baseSidePad, touchInsets.right) : baseSidePad;
+      const bottomPad = touchInsets ? Math.max(baseBottomPad, touchInsets.bottom) : baseBottomPad;
+      const availW = Math.max(200, viewW - leftPad - rightPad);
       const availH = Math.max(180, viewH - topPad - bottomPad);
 
       const fullFitScale = Math.min(availW / renderWorld.maze.width, availH / renderWorld.maze.height);
@@ -1562,7 +1584,7 @@ export function TankCanvas({
         cameraPosRef.current = null;
         const arenaW = renderWorld.maze.width * scale;
         const arenaH = renderWorld.maze.height * scale;
-        offsetX = (viewW - arenaW) / 2 + (currMode === 'attract' ? viewW * 0.12 : 0);
+        offsetX = leftPad + (availW - arenaW) / 2 + (currMode === 'attract' ? viewW * 0.12 : 0);
         offsetY = topPad + (availH - arenaH) / 2;
       }
 
@@ -1836,6 +1858,11 @@ export function TankCanvas({
 
       for (let i = 0; i < renderWorld.bullets.length; i += 1) {
         const b = renderWorld.bullets[i];
+        if (activeTheme === 'tribute' && b.kind === 'missile') {
+          const bob = Math.sin(timeSec * 10 + i * 1.3) * 2.2;
+          drawSmilingPoop(ctx, b.x, b.y + bob, 1.04, timeSec, true);
+          continue;
+        }
         const ownerSkin = ownerSkinMap.get(b.ownerId) ?? 'classic';
         drawThemedBullet(ctx, b, ownerSkin, timeSec);
       }
@@ -1986,6 +2013,10 @@ export function TankCanvas({
           ctx.restore();
         }
 
+        const isTributeKing =
+          activeTheme === 'tribute' && renderWorld.throneTankId === tank.id;
+        const isTributeLoser =
+          activeTheme === 'tribute' && renderWorld.throneTankId !== tank.id;
         ctx.save();
         if (tank.onThrone) {
           // Royal golden spotlight & elevated scale so the king visibly sits above the arena
@@ -1998,6 +2029,14 @@ export function TankCanvas({
           ctx.fill();
           ctx.translate(0, -8);
           ctx.scale(1.18, 1.18);
+        } else if (isTributeKing) {
+          const halo = ctx.createRadialGradient(0, 0, 6, 0, 0, 38);
+          halo.addColorStop(0, 'rgba(254, 240, 138, 0.42)');
+          halo.addColorStop(1, 'rgba(250, 204, 21, 0)');
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(0, 0, 38, 0, Math.PI * 2);
+          ctx.fill();
         } else if (sink > 0.04) {
           // Slightly shrink tank into the ground as it sinks into quicksand
           const sinkScale = 1 - sink * 0.18;
@@ -2022,9 +2061,12 @@ export function TankCanvas({
           ctx.restore();
         }
         drawTankVehicle(ctx, tank.skinId ?? 'classic', pal, tank.recoil, tank.activePowerUp, timeSec);
+        if (isTributeLoser) {
+          drawCutBarrelStub(ctx);
+        }
         ctx.restore();
 
-        if (tank.onThrone) {
+        if (tank.onThrone || isTributeKing) {
           drawRoyalCrown(ctx, 0, -28, 0.92, timeSec);
         }
 

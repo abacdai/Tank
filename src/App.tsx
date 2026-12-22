@@ -1259,8 +1259,8 @@ export default function App() {
   const focusTankId = p2p ? p2p.id : playMode === 'lan' ? myPlayerId : playMode === 'solo' ? 'p1' : null;
 
   const activeSkinMeta = TANK_SKINS.find((s) => s.id === skinId) ?? TANK_SKINS[0];
-  const isLocalTopCornersMode = playMode === 'duel2p' && localPlayerCount >= 3;
-  const isCompactTopBar = isLocalTopCornersMode && touchMode;
+  const isLocalMultiTouch = playMode === 'duel2p' && localPlayerCount >= 2 && touchMode;
+  const isCompactTopBar = isLocalMultiTouch;
 
   // Auto-hide minimal scoreboard: only show briefly at round start, when someone scores, and during ROUND_END
   useEffect(() => {
@@ -1576,6 +1576,7 @@ export default function App() {
               predictorRef={predict ? predictorRef : undefined}
               currentSeqRef={predict ? seqRef : undefined}
               netDebugStatsRef={playMode === 'lan' ? netDebugStatsRef : undefined}
+              touchPlayerCount={touchMode && playMode === 'duel2p' ? localPlayerCount : 0}
             />
           </div>
 

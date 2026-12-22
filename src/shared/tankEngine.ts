@@ -765,6 +765,32 @@ function applyMazeTheme(maze: MazeData, theme: MazeThemeId): MazeData {
     return maze;
   }
 
+  if (theme === 'tribute') {
+    // Open royal tribute hall: clear all interior walls, only outer border walls
+    maze.polygonBoundary = undefined;
+    maze.bushes = undefined;
+    maze.zones = [];
+    for (let r = 1; r < maze.rows; r += 1) {
+      for (let c = 0; c < maze.cols; c += 1) {
+        maze.hWalls[r][c] = false;
+      }
+    }
+    for (let r = 0; r < maze.rows; r += 1) {
+      for (let c = 1; c < maze.cols; c += 1) {
+        maze.vWalls[r][c] = false;
+      }
+    }
+    maze.walls = buildWallRects(
+      maze.cols,
+      maze.rows,
+      maze.cellSize,
+      maze.wallThickness,
+      maze.hWalls,
+      maze.vWalls
+    );
+    return maze;
+  }
+
   const polyEdges = buildPolygonEdges(maze.polygonBoundary);
 
   if (theme === 'desert') {
@@ -844,10 +870,10 @@ function buildArenaMaze(
   const theme: MazeThemeId =
     forcedTheme ??
     (config.mapTheme && config.mapTheme !== 'random' ? config.mapTheme : rollMazeTheme());
-  if (theme === 'throne') {
+  if (theme === 'throne' || theme === 'tribute') {
     const { cols, rows } = getMazeDimensions(config.mazeScale, playerCount, mode);
     const maze = generateMaze(cols, rows, { clearCenterRadius: 120 });
-    return applyMazeTheme(maze, 'throne');
+    return applyMazeTheme(maze, theme);
   }
   if (mode === 'classic' && playerCount > 4) {
     return applyMazeTheme(generatePolygonMaze(playerCount), theme);
@@ -982,6 +1008,8 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
     king.x = maze.width / 2;
     king.y = maze.height / 2;
     king.angle = Math.PI / 2;
+  } else if (maze.theme === 'tribute' && world.tanks.length > 0) {
+    world.throneTankId = getTributeLeaderId(world);
   }
   if (maze.theme === 'cyberpunk' && world.config.powerUpsEnabled) {
     const polyEdges = buildPolygonEdges(maze.polygonBoundary);
@@ -1014,7 +1042,9 @@ export function startNextRound(world: GameWorldState): void {
   const kingId =
     maze.theme === 'throne'
       ? requestedKingId ?? world.tanks[0]?.id ?? null
-      : null;
+      : maze.theme === 'tribute'
+        ? getTributeLeaderId(world)
+        : null;
   world.throneTankId = kingId;
 
   let floorIdx = 0;
@@ -1039,13 +1069,28 @@ export function startNextRound(world: GameWorldState): void {
     tank.invulnerableTimer = 0.6;
     tank.speedTimer = 0;
     tank.sandSink = 0;
-    tank.onThrone = isKing;
+    tank.onThrone = maze.theme === 'throne' && isKing;
     tank.roundKills = 0;
   });
   if (maze.theme === 'cyberpunk' && world.config.powerUpsEnabled) {
     const polyEdges = buildPolygonEdges(maze.polygonBoundary);
     for (let i = 0; i < 3; i += 1) spawnPowerUp(world, polyEdges);
   }
+}
+
+function getTributeLeaderId(world: GameWorldState): string | null {
+  if (world.tanks.length === 0) return null;
+  let bestScore = -Infinity;
+  for (const t of world.tanks) {
+    if (t.score > bestScore) bestScore = t.score;
+  }
+  const current = world.throneTankId
+    ? world.tanks.find((t) => t.id === world.throneTankId)
+    : undefined;
+  if (current && current.score === bestScore) {
+    return current.id;
+  }
+  return world.tanks.find((t) => t.score === bestScore)?.id ?? world.tanks[0].id;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -1600,6 +1645,24 @@ function fireWeapon(
     });
   };
 
+  if (world.maze.theme === 'tribute') {
+    const leaderId = world.throneTankId ?? getTributeLeaderId(world);
+    if (tank.id !== leaderId) return;
+    tank.cooldown = 0.72;
+    tank.recoil = 1;
+    spawnSingleBullet(tank.angle, TANK_SPEED * 1.18, 'missile', 8, 999);
+    events.push({
+      id: genId('ev'),
+      type: 'shot',
+      x: tank.x + Math.cos(tank.angle) * BARREL_LENGTH,
+      y: tank.y + Math.sin(tank.angle) * BARREL_LENGTH,
+      angle: tank.angle,
+      color: tank.color,
+      skinId: tank.skinId,
+    });
+    return;
+  }
+
   if (tank.activePowerUp === 'LASER') {
     tank.cooldown = 0.45;
     tank.recoil = 1;
@@ -2001,7 +2064,7 @@ function damageTank(
 }
 
 function spawnPowerUp(world: GameWorldState, polyEdges: PolyEdge[]): void {
-  if (!world.config.powerUpsEnabled) return;
+  if (!world.config.powerUpsEnabled || world.maze.theme === 'tribute') return;
   const isCyber = world.maze.theme === 'cyberpunk';
   const maxItems = isCyber ? 7 : 4;
   if (world.powerUps.length >= maxItems) return;
@@ -2126,6 +2189,12 @@ export function stepWorld(
   }
 
   // 3. Step alive tanks
+  const isTributeMap = world.maze.theme === 'tribute';
+  if (isTributeMap) {
+    world.throneTankId = getTributeLeaderId(world);
+  }
+  const tributeLeaderId = isTributeMap ? world.throneTankId : null;
+
   for (const tank of world.tanks) {
     if (!tank.alive) continue;
     if (tank.cooldown > 0) tank.cooldown = Math.max(0, tank.cooldown - dt);
@@ -2158,7 +2227,7 @@ export function stepWorld(
 
     stepTankMovement(tank, inp, world.maze, dt, polyEdges);
 
-    if (inp.fire && tank.cooldown <= 0) {
+    if (inp.fire && tank.cooldown <= 0 && (!isTributeMap || tank.id === tributeLeaderId)) {
       fireWeapon(world, tank, events, polyEdges);
     }
   }
@@ -2564,7 +2633,8 @@ function stepBulletsOnly(
       continue;
     }
 
-    if (b.kind === 'missile' && b.ttl < b.maxTtl - 0.35) {
+    const isTributeMissile = world.maze.theme === 'tribute' && b.kind === 'missile';
+    if (b.kind === 'missile' && b.ttl < b.maxTtl - (isTributeMissile ? 0.12 : 0.35)) {
       const enemies = world.tanks.filter(
         (t) => t.alive && t.id !== b.ownerId && (!ownerTank || !areAllies(world, ownerTank, t))
       );
@@ -2596,7 +2666,7 @@ function stepBulletsOnly(
         const currAngle = Math.atan2(b.vy, b.vx);
         const speed = Math.hypot(b.vx, b.vy);
         const diff = normalizeAngle(desiredAngle - currAngle);
-        const maxTurn = 4.6 * dt;
+        const maxTurn = (isTributeMissile ? 3.6 : 4.6) * dt;
         const newAngle = currAngle + clamp(diff, -maxTurn, maxTurn);
         b.vx = Math.cos(newAngle) * speed;
         b.vy = Math.sin(newAngle) * speed;

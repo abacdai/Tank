@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair } from 'lucide-react';
 import type { ClientInputState } from '../shared/gameTypes.ts';
+import { computeMultiplayerTouchLayout } from './touchLayout.ts';
 
 interface TouchControlsProps {
   onInputChange: (next: ClientInputState) => void;
@@ -16,6 +17,10 @@ interface JoystickPadProps {
   accentHex: string;
   rotatedLandscape: boolean;
   ariaLabel: string;
+  ringSize: number;
+  knobSize: number;
+  hitPad: number;
+  subtleAccentRing?: boolean;
   onChange: (joyX: number, joyY: number) => void;
 }
 
@@ -23,6 +28,10 @@ function JoystickPad({
   accentHex,
   rotatedLandscape,
   ariaLabel,
+  ringSize,
+  knobSize,
+  hitPad,
+  subtleAccentRing = false,
   onChange,
 }: JoystickPadProps) {
   const baseRef = useRef<HTMLDivElement | null>(null);
@@ -30,7 +39,9 @@ function JoystickPad({
   const ringRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const maxRadius = 46;
+  const maxRadius = Math.max(24, Math.round(ringSize * 0.36));
+  const maxShift = Math.max(6, Math.round(ringSize * 0.12));
+  const restingBorder = subtleAccentRing ? `${accentHex}55` : 'rgba(28, 32, 38, 0.25)';
 
   const paintVisual = useCallback(
     (dx: number, dy: number, active: boolean) => {
@@ -42,13 +53,13 @@ function JoystickPad({
       }
       const ring = ringRef.current;
       if (ring) {
-        ring.style.borderColor = active ? `${accentHex}99` : 'rgba(28, 32, 38, 0.25)';
+        ring.style.borderColor = active ? `${accentHex}B0` : restingBorder;
         ring.style.backgroundColor = active
-          ? 'rgba(250, 248, 244, 0.52)'
+          ? 'rgba(250, 248, 244, 0.56)'
           : 'rgba(250, 248, 244, 0.36)';
       }
     },
-    [accentHex]
+    [accentHex, restingBorder]
   );
 
   const updateStickFromPointer = useCallback(
@@ -88,74 +99,102 @@ function JoystickPad({
     return () => window.removeEventListener('blur', resetStick);
   }, [resetStick]);
 
+  const outerSize = ringSize + hitPad * 2;
+  const innerInset = Math.max(8, Math.round(ringSize * 0.1));
+  const dotSize = Math.max(8, Math.round(knobSize * 0.24));
+
   return (
     <div
-      ref={baseRef}
-      role="slider"
-      aria-label={ariaLabel}
-      aria-valuenow={0}
-      onPointerDown={(e) => {
-        e.preventDefault();
-        const el = e.currentTarget;
-        el.setPointerCapture(e.pointerId);
-        pointerIdRef.current = e.pointerId;
-
-        const rect = el.getBoundingClientRect();
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        const maxShift = 24;
-        const shiftX = Math.max(-maxShift, Math.min(maxShift, e.clientX - cx));
-        const shiftY = Math.max(-maxShift, Math.min(maxShift, e.clientY - cy));
-
-        originRef.current = { x: cx + shiftX, y: cy + shiftY };
-        if (ringRef.current) {
-          const rx = rotatedLandscape ? shiftY : shiftX;
-          const ry = rotatedLandscape ? -shiftX : shiftY;
-          ringRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
-        }
-        updateStickFromPointer(e.clientX, e.clientY);
-      }}
-      onPointerMove={(e) => {
-        if (pointerIdRef.current !== e.pointerId) return;
-        updateStickFromPointer(e.clientX, e.clientY);
-      }}
-      onPointerUp={(e) => {
-        if (pointerIdRef.current === e.pointerId) {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            e.currentTarget.releasePointerCapture(e.pointerId);
-          }
-          resetStick();
-        }
-      }}
-      onPointerCancel={(e) => {
-        if (pointerIdRef.current === e.pointerId) {
-          resetStick();
-        }
-      }}
-      onLostPointerCapture={() => {
-        if (pointerIdRef.current !== null) {
-          resetStick();
-        }
-      }}
-      className="pointer-events-auto relative flex h-40 w-40 cursor-grab items-center justify-center select-none touch-none active:cursor-grabbing sm:h-44 sm:w-44"
+      style={{ width: ringSize, height: ringSize }}
+      className="relative shrink-0"
     >
       <div
-        ref={ringRef}
-        className="pointer-events-none relative flex h-30 w-30 items-center justify-center rounded-full border-2 border-[#1C2026]/25 bg-[#FAF8F4]/36 shadow-sm backdrop-blur-[1px] transition-colors sm:h-34 sm:w-34"
-      >
-        <div className="pointer-events-none absolute inset-3 rounded-full border border-dashed border-[#1C2026]/18" />
-        <div className="pointer-events-none absolute h-px w-full bg-[#1C2026]/12" />
-        <div className="pointer-events-none absolute h-full w-px bg-[#1C2026]/12" />
+        ref={baseRef}
+        role="slider"
+        aria-label={ariaLabel}
+        aria-valuenow={0}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          const el = e.currentTarget;
+          el.setPointerCapture(e.pointerId);
+          pointerIdRef.current = e.pointerId;
 
+          const rect = el.getBoundingClientRect();
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const shiftX = Math.max(-maxShift, Math.min(maxShift, e.clientX - cx));
+          const shiftY = Math.max(-maxShift, Math.min(maxShift, e.clientY - cy));
+
+          originRef.current = { x: cx + shiftX, y: cy + shiftY };
+          if (ringRef.current) {
+            const rx = rotatedLandscape ? shiftY : shiftX;
+            const ry = rotatedLandscape ? -shiftX : shiftY;
+            ringRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+          }
+          updateStickFromPointer(e.clientX, e.clientY);
+        }}
+        onPointerMove={(e) => {
+          if (pointerIdRef.current !== e.pointerId) return;
+          updateStickFromPointer(e.clientX, e.clientY);
+        }}
+        onPointerUp={(e) => {
+          if (pointerIdRef.current === e.pointerId) {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+            resetStick();
+          }
+        }}
+        onPointerCancel={(e) => {
+          if (pointerIdRef.current === e.pointerId) {
+            resetStick();
+          }
+        }}
+        onLostPointerCapture={() => {
+          if (pointerIdRef.current !== null) {
+            resetStick();
+          }
+        }}
+        style={{
+          width: outerSize,
+          height: outerSize,
+          left: -hitPad,
+          top: -hitPad,
+        }}
+        className="pointer-events-auto absolute flex cursor-grab items-center justify-center select-none touch-none active:cursor-grabbing"
+      >
         <div
-          ref={knobRef}
+          ref={ringRef}
           style={{
-            backgroundColor: 'rgba(28, 32, 38, 0.78)',
-            borderColor: 'rgba(255, 255, 255, 0.65)',
+            width: ringSize,
+            height: ringSize,
+            borderColor: restingBorder,
+            backgroundColor: 'rgba(250, 248, 244, 0.36)',
           }}
-          className="pointer-events-none flex h-12 w-12 items-center justify-center rounded-full border-2 shadow-md sm:h-13 sm:w-13"
+          className="pointer-events-none relative flex items-center justify-center rounded-full border-2 shadow-sm backdrop-blur-[1px] transition-colors"
         >
-          <div className="h-3 w-3 rounded-full bg-white/85" />
+          <div
+            style={{ inset: innerInset }}
+            className="pointer-events-none absolute rounded-full border border-dashed border-[#1C2026]/18"
+          />
+          <div className="pointer-events-none absolute h-px w-full bg-[#1C2026]/12" />
+          <div className="pointer-events-none absolute h-full w-px bg-[#1C2026]/12" />
+
+          <div
+            ref={knobRef}
+            style={{
+              width: knobSize,
+              height: knobSize,
+              backgroundColor: 'rgba(28, 32, 38, 0.78)',
+              borderColor: 'rgba(255, 255, 255, 0.65)',
+            }}
+            className="pointer-events-none flex items-center justify-center rounded-full border-2 shadow-md"
+          >
+            <div
+              style={{ width: dotSize, height: dotSize }}
+              className="rounded-full bg-white/85"
+            />
+          </div>
         </div>
       </div>
     </div>
@@ -165,10 +204,11 @@ function JoystickPad({
 interface FireButtonProps {
   bgClass: string;
   label: string;
+  size: number;
   onChange: (firing: boolean) => void;
 }
 
-function FireButton({ bgClass, label, onChange }: FireButtonProps) {
+function FireButton({ bgClass, label, size, onChange }: FireButtonProps) {
   const pointerIdRef = useRef<number | null>(null);
   const btnRef = useRef<HTMLDivElement | null>(null);
 
@@ -176,7 +216,7 @@ function FireButton({ bgClass, label, onChange }: FireButtonProps) {
     const el = btnRef.current;
     if (!el) return;
     el.style.transform = pressed ? 'scale(0.92)' : 'scale(1)';
-    el.style.opacity = pressed ? '0.96' : '0.82';
+    el.style.opacity = pressed ? '0.96' : '0.86';
   }, []);
 
   const resetFire = useCallback(() => {
@@ -190,53 +230,70 @@ function FireButton({ bgClass, label, onChange }: FireButtonProps) {
     return () => window.removeEventListener('blur', resetFire);
   }, [resetFire]);
 
+  const iconSize = Math.max(18, Math.round(size * 0.36));
+  const fontSize = size >= 66 ? 10 : size >= 54 ? 9 : 8;
+  const pad = 4;
+
   return (
-    <button
-      type="button"
-      aria-label={label}
-      onPointerDown={(e) => {
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        pointerIdRef.current = e.pointerId;
-        setPressed(true);
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          try {
-            navigator.vibrate(12);
-          } catch {
-            // Ignore vibration failures on unsupported devices
+    <div style={{ width: size, height: size }} className="relative z-10 shrink-0">
+      <button
+        type="button"
+        aria-label={label}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          pointerIdRef.current = e.pointerId;
+          setPressed(true);
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            try {
+              navigator.vibrate(12);
+            } catch {
+              // Ignore vibration failures on unsupported devices
+            }
           }
-        }
-        onChange(true);
-      }}
-      onPointerUp={(e) => {
-        if (pointerIdRef.current === e.pointerId) {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            e.currentTarget.releasePointerCapture(e.pointerId);
+          onChange(true);
+        }}
+        onPointerUp={(e) => {
+          if (pointerIdRef.current === e.pointerId) {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+            resetFire();
           }
-          resetFire();
-        }
-      }}
-      onPointerCancel={(e) => {
-        if (pointerIdRef.current === e.pointerId) {
-          resetFire();
-        }
-      }}
-      onLostPointerCapture={() => {
-        if (pointerIdRef.current !== null) {
-          resetFire();
-        }
-      }}
-      className="pointer-events-auto p-1.5 select-none touch-none sm:p-2"
-    >
-      <div
-        ref={btnRef}
-        style={{ opacity: 0.82 }}
-        className={`pointer-events-none flex h-20 w-20 flex-col items-center justify-center gap-0.5 rounded-full border-2 text-white shadow-lg transition-transform sm:h-22 sm:w-22 ${bgClass}`}
+        }}
+        onPointerCancel={(e) => {
+          if (pointerIdRef.current === e.pointerId) {
+            resetFire();
+          }
+        }}
+        onLostPointerCapture={() => {
+          if (pointerIdRef.current !== null) {
+            resetFire();
+          }
+        }}
+        style={{
+          width: size + pad * 2,
+          height: size + pad * 2,
+          left: -pad,
+          top: -pad,
+        }}
+        className="pointer-events-auto absolute flex items-center justify-center select-none touch-none"
       >
-        <Crosshair className="h-7 w-7" />
-        <span className="font-display text-[10px] font-bold tracking-wide">{label}</span>
-      </div>
-    </button>
+        <div
+          ref={btnRef}
+          style={{ width: size, height: size, opacity: 0.86 }}
+          className={`pointer-events-none flex flex-col items-center justify-center gap-0.5 rounded-full border-2 text-white shadow-lg transition-transform ${bgClass}`}
+        >
+          <Crosshair style={{ width: iconSize, height: iconSize }} />
+          <span
+            style={{ fontSize }}
+            className="font-display leading-none font-bold tracking-wide"
+          >
+            {label}
+          </span>
+        </div>
+      </button>
+    </div>
   );
 }
 
@@ -260,6 +317,39 @@ export function TouchControls({
   rotatedLandscape = false,
 }: TouchControlsProps) {
   const effectivePlayers = playerCount ?? (dualPlayer ? 2 : 1);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>(() => {
+    if (typeof window === 'undefined') return { w: 844, h: 390 };
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    return rotatedLandscape ? { w: h, h: w } : { w, h };
+  });
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const read = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 0 && h > 0) {
+        setBoxSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', read);
+      return () => window.removeEventListener('resize', read);
+    }
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [rotatedLandscape]);
+
+  const layout = useMemo(
+    () => computeMultiplayerTouchLayout(effectivePlayers, boxSize.w, boxSize.h),
+    [effectivePlayers, boxSize.w, boxSize.h]
+  );
+
   const p1StateRef = useRef<ClientInputState>({ ...DEFAULT_STATE });
   const p2StateRef = useRef<ClientInputState>({ ...DEFAULT_STATE });
   const p3StateRef = useRef<ClientInputState>({ ...DEFAULT_STATE });
@@ -335,137 +425,235 @@ export function TouchControls({
     [onP4InputChange]
   );
 
-  if (effectivePlayers >= 3) {
-    return (
-      <>
-        {/* Top corners: full-size P3 (top-left) and optional P4 (top-right) */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex items-start justify-between px-1 pt-1 sm:px-3 sm:pt-2">
-          <div className="flex items-start">
-            <JoystickPad
-              accentHex="#059669"
-              rotatedLandscape={rotatedLandscape}
-              ariaLabel="Joystick Người chơi 3"
-              onChange={emitP3Joy}
-            />
-            <div className="-ml-1 mt-3 sm:ml-0 sm:mt-4">
-              <FireButton
-                bgClass="border-[#065F46] bg-[#059669]/90"
-                label="BẮN 3"
-                onChange={emitP3Fire}
-              />
-            </div>
-          </div>
+  const renderPlayerControls = (
+    player: 1 | 2 | 3 | 4,
+    orientation: 'row-joy-first' | 'row-fire-first' | 'col-joy-first' | 'col-fire-first'
+  ) => {
+    const meta =
+      player === 1
+        ? {
+            hex: '#D93829',
+            fireBg: 'border-[#991B1B] bg-[#D93829]/90',
+            label: 'BẮN 1',
+            aria: 'Joystick Người chơi 1',
+            onJoy: emitP1Joy,
+            onFire: emitP1Fire,
+          }
+        : player === 2
+          ? {
+              hex: '#2563EB',
+              fireBg: 'border-[#1E3A8A] bg-[#2563EB]/90',
+              label: 'BẮN 2',
+              aria: 'Joystick Người chơi 2',
+              onJoy: emitP2Joy,
+              onFire: emitP2Fire,
+            }
+          : player === 3
+            ? {
+                hex: '#059669',
+                fireBg: 'border-[#065F46] bg-[#059669]/90',
+                label: 'BẮN 3',
+                aria: 'Joystick Người chơi 3',
+                onJoy: emitP3Joy,
+                onFire: emitP3Fire,
+              }
+            : {
+                hex: '#D97706',
+                fireBg: 'border-[#92400E] bg-[#D97706]/90',
+                label: 'BẮN 4',
+                aria: 'Joystick Người chơi 4',
+                onJoy: emitP4Joy,
+                onFire: emitP4Fire,
+              };
 
-          {effectivePlayers >= 4 && (
-            <div className="flex items-start">
-              <div className="-mr-1 mt-3 sm:mr-0 sm:mt-4">
-                <FireButton
-                  bgClass="border-[#92400E] bg-[#D97706]/90"
-                  label="BẮN 4"
-                  onChange={emitP4Fire}
-                />
-              </div>
-              <JoystickPad
-                accentHex="#D97706"
-                rotatedLandscape={rotatedLandscape}
-                ariaLabel="Joystick Người chơi 4"
-                onChange={emitP4Joy}
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Bottom corners: full-size P1 (bottom-left) and P2 (bottom-right) */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between px-1 pb-1 sm:px-3 sm:pb-2">
-          <div className="flex items-end">
-            <JoystickPad
-              accentHex="#D93829"
-              rotatedLandscape={rotatedLandscape}
-              ariaLabel="Joystick Người chơi 1"
-              onChange={emitP1Joy}
-            />
-            <div className="-ml-1 mb-3 sm:ml-0 sm:mb-4">
-              <FireButton
-                bgClass="border-[#991B1B] bg-[#D93829]/90"
-                label="BẮN 1"
-                onChange={emitP1Fire}
-              />
-            </div>
-          </div>
-
-          <div className="flex items-end">
-            <div className="-mr-1 mb-3 sm:mr-0 sm:mb-4">
-              <FireButton
-                bgClass="border-[#1E3A8A] bg-[#2563EB]/90"
-                label="BẮN 2"
-                onChange={emitP2Fire}
-              />
-            </div>
-            <JoystickPad
-              accentHex="#2563EB"
-              rotatedLandscape={rotatedLandscape}
-              ariaLabel="Joystick Người chơi 2"
-              onChange={emitP2Joy}
-            />
-          </div>
-        </div>
-      </>
+    const joyEl = (
+      <JoystickPad
+        accentHex={meta.hex}
+        rotatedLandscape={rotatedLandscape}
+        ariaLabel={meta.aria}
+        ringSize={layout.joyRing}
+        knobSize={layout.knobSize}
+        hitPad={layout.hitPad}
+        subtleAccentRing
+        onChange={meta.onJoy}
+      />
     );
-  }
+    const fireEl = (
+      <FireButton
+        bgClass={meta.fireBg}
+        label={meta.label}
+        size={layout.fireSize}
+        onChange={meta.onFire}
+      />
+    );
 
-  if (effectivePlayers === 2) {
+    const isCol = orientation === 'col-joy-first' || orientation === 'col-fire-first';
+    const joyFirst = orientation === 'row-joy-first' || orientation === 'col-joy-first';
+
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between px-1 pb-1 sm:px-3 sm:pb-2.5">
-        <div className="flex items-end">
+      <div
+        style={{ gap: layout.gap }}
+        className={`flex items-center ${isCol ? 'flex-col' : 'flex-row'}`}
+      >
+        {joyFirst ? (
+          <>
+            {joyEl}
+            {fireEl}
+          </>
+        ) : (
+          <>
+            {fireEl}
+            {joyEl}
+          </>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div ref={rootRef} className="pointer-events-none absolute inset-0 z-30">
+      {/* 1 Player: classic spacious bottom corners */}
+      {layout.mode === 'solo' && (
+        <div
+          style={{
+            paddingLeft: layout.edgeX,
+            paddingRight: layout.edgeX,
+            paddingBottom: layout.edgeY,
+          }}
+          className="absolute inset-x-0 bottom-0 flex items-end justify-between"
+        >
           <JoystickPad
             accentHex="#D93829"
             rotatedLandscape={rotatedLandscape}
-            ariaLabel="Joystick Người chơi 1"
+            ariaLabel="Cần điều khiển Joystick"
+            ringSize={layout.joyRing}
+            knobSize={layout.knobSize}
+            hitPad={layout.hitPad}
             onChange={emitP1Joy}
           />
-          <div className="-ml-1 mb-3 sm:ml-0 sm:mb-4">
+          <div className="pb-1 pr-1">
             <FireButton
               bgClass="border-[#991B1B] bg-[#D93829]/90"
-              label="BẮN 1"
+              label="BẮN"
+              size={layout.fireSize}
               onChange={emitP1Fire}
             />
           </div>
         </div>
+      )}
 
-        <div className="flex items-end">
-          <div className="-mr-1 mb-3 sm:mr-0 sm:mb-4">
-            <FireButton
-              bgClass="border-[#1E3A8A] bg-[#2563EB]/90"
-              label="BẮN 2"
-              onChange={emitP2Fire}
-            />
+      {/* 2 Players on wide screens: symmetrical left/right vertical stacks clear of the maze */}
+      {layout.mode === 'side-stack' && (
+        <>
+          <div
+            style={{
+              left: layout.edgeX,
+              top: layout.canvasInsets.top,
+              bottom: layout.edgeY,
+            }}
+            className="absolute flex items-center"
+          >
+            {renderPlayerControls(1, 'col-fire-first')}
           </div>
-          <JoystickPad
-            accentHex="#2563EB"
-            rotatedLandscape={rotatedLandscape}
-            ariaLabel="Joystick Người chơi 2"
-            onChange={emitP2Joy}
-          />
-        </div>
-      </div>
-    );
-  }
+          <div
+            style={{
+              right: layout.edgeX,
+              top: layout.canvasInsets.top,
+              bottom: layout.edgeY,
+            }}
+            className="absolute flex items-center"
+          >
+            {renderPlayerControls(2, 'col-fire-first')}
+          </div>
+        </>
+      )}
 
-  return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex items-end justify-between px-1.5 pb-1.5 sm:px-4 sm:pb-3">
-      <JoystickPad
-        accentHex="#D93829"
-        rotatedLandscape={rotatedLandscape}
-        ariaLabel="Cần điều khiển Joystick"
-        onChange={emitP1Joy}
-      />
-      <div className="pb-2 pr-1 sm:pb-3 sm:pr-2">
-        <FireButton
-          bgClass="border-[#991B1B] bg-[#D93829]/90"
-          label="BẮN"
-          onChange={emitP1Fire}
-        />
-      </div>
+      {/* 2 Players on 4:3 tablets: horizontal bottom corners below the maze */}
+      {layout.mode === 'bottom-pair' && (
+        <div
+          style={{
+            paddingLeft: layout.edgeX,
+            paddingRight: layout.edgeX,
+            paddingBottom: layout.edgeY,
+          }}
+          className="absolute inset-x-0 bottom-0 flex items-end justify-between"
+        >
+          {renderPlayerControls(1, 'row-joy-first')}
+          {renderPlayerControls(2, 'row-fire-first')}
+        </div>
+      )}
+
+      {/* 3 & 4 Players on wide screens: vertical stacks tucked cleanly in the left/right gutters */}
+      {layout.mode === 'corners-side' && (
+        <>
+          {/* Left column: P3 top-left, P1 bottom-left */}
+          <div
+            style={{
+              left: layout.edgeX,
+              top: layout.edgeY,
+              bottom: layout.edgeY,
+            }}
+            className="absolute flex flex-col items-center justify-between"
+          >
+            {renderPlayerControls(3, 'col-joy-first')}
+            {renderPlayerControls(1, 'col-fire-first')}
+          </div>
+
+          {/* Right column: for 3P, P2 sits centered vertically; for 4P, P4 top-right and P2 bottom-right */}
+          {effectivePlayers >= 4 ? (
+            <div
+              style={{
+                right: layout.edgeX,
+                top: layout.edgeY,
+                bottom: layout.edgeY,
+              }}
+              className="absolute flex flex-col items-center justify-between"
+            >
+              {renderPlayerControls(4, 'col-joy-first')}
+              {renderPlayerControls(2, 'col-fire-first')}
+            </div>
+          ) : (
+            <div
+              style={{
+                right: layout.edgeX,
+                top: layout.edgeY,
+                bottom: layout.edgeY,
+              }}
+              className="absolute flex flex-col items-center justify-center"
+            >
+              {renderPlayerControls(2, 'col-fire-first')}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* 3 & 4 Players on 4:3 tablets: horizontal pairs cleanly inside top & bottom bands */}
+      {layout.mode === 'corners-band' && (
+        <>
+          <div
+            style={{
+              paddingLeft: layout.edgeX,
+              paddingRight: layout.edgeX,
+              paddingTop: layout.edgeY,
+            }}
+            className="absolute inset-x-0 top-0 flex items-start justify-between"
+          >
+            {renderPlayerControls(3, 'row-joy-first')}
+            {effectivePlayers >= 4 && renderPlayerControls(4, 'row-fire-first')}
+          </div>
+          <div
+            style={{
+              paddingLeft: layout.edgeX,
+              paddingRight: layout.edgeX,
+              paddingBottom: layout.edgeY,
+            }}
+            className="absolute inset-x-0 bottom-0 flex items-end justify-between"
+          >
+            {renderPlayerControls(1, 'row-joy-first')}
+            {renderPlayerControls(2, 'row-fire-first')}
+          </div>
+        </>
+      )}
     </div>
   );
 }

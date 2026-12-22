@@ -1,36 +1,6 @@
 import type { BulletState, PowerUpType, TankPalette, TankSkinId } from '../shared/gameTypes.ts';
 import type { SkinKillConfig, SkinTrailConfig } from './tankSkinRenderer.ts';
-
-const WEAPON_TINT: Record<PowerUpType, string> = {
-  LASER: '#D93829',
-  TRIPLE: '#D97706',
-  MISSILE: '#2563EB',
-  GATLING: '#374151',
-  SHIELD: '#059669',
-  MINE: '#B45309',
-  PHASE_BOMB: '#7C3AED',
-  SPEED: '#0891B2',
-  EMP: '#00E5FF',
-  TELEPORT: '#D946EF',
-  OVERDRIVE: '#FACC15',
-};
-
-function drawGenericWeaponTip(
-  ctx: CanvasRenderingContext2D,
-  barrelColor: string,
-  recoil: number,
-  activePowerUp: PowerUpType | null,
-  len = 22
-): void {
-  const rx = -recoil * 3.5;
-  ctx.fillStyle = activePowerUp ? WEAPON_TINT[activePowerUp] : barrelColor;
-  ctx.strokeStyle = '#1C2026';
-  ctx.lineWidth = 1.3;
-  ctx.beginPath();
-  ctx.roundRect(4 + rx, -2.5, len - 4, 5, 2);
-  ctx.fill();
-  ctx.stroke();
-}
+import { drawThemedSkinBarrel } from './skinBarrelRenderer.ts';
 
 export function getExtraSkinTrailConfig(skinId: TankSkinId): SkinTrailConfig | null {
   switch (skinId) {
@@ -444,7 +414,7 @@ export function drawExtraSkinVehicle(
       ctx.fillRect(14, -4, 2, 2);
       ctx.fillRect(14, 2, 2, 2);
 
-      drawGenericWeaponTip(ctx, '#4D7C0F', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -489,7 +459,7 @@ export function drawExtraSkinVehicle(
       ctx.lineTo(1, 4);
       ctx.fill();
 
-      drawGenericWeaponTip(ctx, '#F97316', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -534,7 +504,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.roundRect(-5, -2.5, 9, 5, 2.5);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#0EA5E9', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -565,7 +535,7 @@ export function drawExtraSkinVehicle(
       ctx.arc(-10, 0, 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#7C3AED', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -599,7 +569,7 @@ export function drawExtraSkinVehicle(
       ctx.fillStyle = '#EF4444';
       ctx.fillRect(9, -3, 2, 2);
       ctx.fillRect(9, 1, 2, 2);
-      drawGenericWeaponTip(ctx, '#EF4444', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -630,7 +600,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(5, 0, 4.5, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#FACC15', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -657,7 +627,7 @@ export function drawExtraSkinVehicle(
       ctx.fillStyle = '#18181B';
       ctx.fillRect(-7, -8, 3.5, 16);
       ctx.fillRect(0, -9, 3.5, 18);
-      drawGenericWeaponTip(ctx, '#18181B', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -689,7 +659,7 @@ export function drawExtraSkinVehicle(
       ctx.fillStyle = '#FACC15';
       ctx.fillRect(5, -4, 3, 2.5);
       ctx.fillRect(5, 1.5, 3, 2.5);
-      drawGenericWeaponTip(ctx, '#4C1D95', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -717,7 +687,7 @@ export function drawExtraSkinVehicle(
       ctx.moveTo(-14, 0);
       ctx.lineTo(8, 0);
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#047857', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -742,7 +712,7 @@ export function drawExtraSkinVehicle(
       ctx.arc(6, 9, 3.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#18181B', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -778,7 +748,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(4, 0, 3.3, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#DC2626', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -802,7 +772,7 @@ export function drawExtraSkinVehicle(
       ctx.roundRect(-8, -6, 17, 12, 3);
       ctx.fill();
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#E2E8F0', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -822,7 +792,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.ellipse(2, 0, 6, 3, 0, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#0284C7', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -848,7 +818,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(0, 0, 4, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#FACC15', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -873,7 +843,7 @@ export function drawExtraSkinVehicle(
       ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#7C3AED', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -901,7 +871,7 @@ export function drawExtraSkinVehicle(
       ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#475569', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -923,7 +893,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(4, 0, 5, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#7DD3FC', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -947,7 +917,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(4, -5, 4, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#22C55E', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -977,7 +947,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#38BDF8', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -997,7 +967,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.roundRect(-5, -4, 15, 8, 3);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#F59E0B', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1023,7 +993,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(-0.5, 0, 2.2, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#374151', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1048,7 +1018,7 @@ export function drawExtraSkinVehicle(
         ctx.fill();
         ctx.stroke();
       }
-      drawGenericWeaponTip(ctx, '#64748B', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1069,7 +1039,7 @@ export function drawExtraSkinVehicle(
         ctx.fillRect(-17, ty - 1, 3, 2);
         ctx.fillRect(14, ty - 1, 3, 2);
       }
-      drawGenericWeaponTip(ctx, '#FACC15', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1100,7 +1070,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(2, 0, 3.5, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#A855F7', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1119,7 +1089,7 @@ export function drawExtraSkinVehicle(
       ctx.fillStyle = '#1D4ED8';
       ctx.fillRect(-6, -9, 4, 18);
       ctx.fillRect(2, -9, 4, 18);
-      drawGenericWeaponTip(ctx, '#D97706', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1137,7 +1107,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(5, 0, 11, -1.2, 1.2);
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#FACC15', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1164,7 +1134,7 @@ export function drawExtraSkinVehicle(
         ctx.lineTo(px - 2, 13);
         ctx.stroke();
       }
-      drawGenericWeaponTip(ctx, '#10B981', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1188,7 +1158,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(0, 0, 5, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#0F172A', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1210,7 +1180,7 @@ export function drawExtraSkinVehicle(
       ctx.ellipse(0, 0, 13, 8.5, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#FACC15', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1236,7 +1206,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(0, 0, 5, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#FACC15', recoil, activePowerUp, 24);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1271,7 +1241,7 @@ export function drawExtraSkinVehicle(
         ctx.arc(px, py, 2.7, 0, Math.PI * 2);
         ctx.fill();
       }
-      drawGenericWeaponTip(ctx, '#DC2626', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1298,7 +1268,7 @@ export function drawExtraSkinVehicle(
       ]) {
         ctx.fillRect(sx, sy, 2.2, 1.4);
       }
-      drawGenericWeaponTip(ctx, '#78350F', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1327,7 +1297,7 @@ export function drawExtraSkinVehicle(
         ctx.arc(bx, by, 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
-      drawGenericWeaponTip(ctx, '#EC4899', recoil, activePowerUp, 24);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1348,7 +1318,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(-5, -4, 2, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#78350F', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1377,7 +1347,7 @@ export function drawExtraSkinVehicle(
       ctx.fillRect(3, 6, 3, 1.5);
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(-6, 5, 3, 1.5);
-      drawGenericWeaponTip(ctx, '#EC4899', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1397,7 +1367,7 @@ export function drawExtraSkinVehicle(
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#F97316', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1428,7 +1398,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(9, 0, 2.8, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#EC4899', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1453,7 +1423,7 @@ export function drawExtraSkinVehicle(
       ]) {
         ctx.fillRect(wx, wy, 2, 2);
       }
-      drawGenericWeaponTip(ctx, '#15803D', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1478,7 +1448,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(-3, -3, 1.8, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#D97706', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1497,7 +1467,7 @@ export function drawExtraSkinVehicle(
       ctx.moveTo(4, -8.5);
       ctx.lineTo(4, 8.5);
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#B45309', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1518,7 +1488,7 @@ export function drawExtraSkinVehicle(
       ctx.fillStyle = '#EAB308';
       ctx.fillRect(10, -13, 4.5, 26);
       ctx.strokeRect(10, -13, 4.5, 26);
-      drawGenericWeaponTip(ctx, '#374151', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1544,7 +1514,7 @@ export function drawExtraSkinVehicle(
       ctx.arc(5, 0, 2.8, 0, Math.PI * 2);
       ctx.arc(-2, 0, 2.8, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#0284C7', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1567,7 +1537,7 @@ export function drawExtraSkinVehicle(
       ctx.arc(-8, -5, 3, 0, Math.PI * 2);
       ctx.arc(-8, 5, 3, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#0EA5E9', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1588,7 +1558,7 @@ export function drawExtraSkinVehicle(
       ctx.beginPath();
       ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
       ctx.fill();
-      drawGenericWeaponTip(ctx, '#78350F', recoil, activePowerUp, 22);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1605,7 +1575,7 @@ export function drawExtraSkinVehicle(
       ctx.roundRect(-14, -9, 20, 18, 3);
       ctx.fill();
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#334155', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1628,7 +1598,7 @@ export function drawExtraSkinVehicle(
         ctx.lineTo(lx, 3.5);
         ctx.stroke();
       }
-      drawGenericWeaponTip(ctx, '#38BDF8', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1648,7 +1618,7 @@ export function drawExtraSkinVehicle(
       const alt = Math.floor(timeSec * 8) % 2 === 0;
       ctx.fillStyle = alt ? '#EF4444' : '#3B82F6';
       ctx.fillRect(6, -6, 3, 12);
-      drawGenericWeaponTip(ctx, '#2563EB', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1665,7 +1635,7 @@ export function drawExtraSkinVehicle(
       ctx.stroke();
       ctx.fillStyle = '#E2E8F0';
       ctx.fillRect(-4, -5, 7, 10);
-      drawGenericWeaponTip(ctx, '#FACC15', recoil, activePowerUp, 24);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1684,7 +1654,7 @@ export function drawExtraSkinVehicle(
       ctx.stroke();
       ctx.fillStyle = '#FACC15';
       ctx.fillRect(-9, -3.5, 12, 7);
-      drawGenericWeaponTip(ctx, '#0284C7', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 
@@ -1705,7 +1675,7 @@ export function drawExtraSkinVehicle(
       ctx.moveTo(-14, 0);
       ctx.lineTo(14, 0);
       ctx.stroke();
-      drawGenericWeaponTip(ctx, '#475569', recoil, activePowerUp, 23);
+      drawThemedSkinBarrel(ctx, skinId, _palette, recoil, activePowerUp, timeSec, true);
       return true;
     }
 

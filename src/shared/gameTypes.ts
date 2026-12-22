@@ -406,7 +406,8 @@ export type MazeThemeId =
   | 'ice'
   | 'factory'
   | 'cyberpunk'
-  | 'throne';
+  | 'throne'
+  | 'tribute';
 export type MazeThemeSelection = 'random' | MazeThemeId;
 export type TerrainZoneKind = 'sand' | 'water' | 'ice' | 'boost';
 

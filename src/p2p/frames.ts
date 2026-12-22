@@ -18,7 +18,7 @@ const powers = [
   'TELEPORT',
   'OVERDRIVE',
 ];
-const themes = ['classic', 'desert', 'swamp', 'ice', 'factory', 'cyberpunk', 'throne'];
+const themes = ['classic', 'desert', 'swamp', 'ice', 'factory', 'cyberpunk', 'throne', 'tribute'];
 const point = (v: Record<string, unknown>) => nums(v, 'x y');
 const grid = (v: unknown) =>
   Array.isArray(v) &&
