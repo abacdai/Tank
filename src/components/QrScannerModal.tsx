@@ -7,17 +7,23 @@ interface QrScannerModalProps {
   hint: string;
   onScan: (value: string) => void;
   onClose: () => void;
+  accept?: (value: string) => boolean;
 }
 
 interface NativeBarcodeDetector {
   detect(source: HTMLVideoElement | HTMLCanvasElement): Promise<Array<{ rawValue: string }>>;
 }
 
-export function QrScannerModal({ title, hint, onScan, onClose }: QrScannerModalProps) {
+const defaultAccept = (raw: string) =>
+  raw.startsWith('M1') || raw.startsWith('M2') || raw.startsWith('MT1') || raw.startsWith('MT2');
+
+export function QrScannerModal({ title, hint, onScan, onClose, accept }: QrScannerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const onScanRef = useRef(onScan);
   onScanRef.current = onScan;
+  const acceptRef = useRef(accept ?? defaultAccept);
+  acceptRef.current = accept ?? defaultAccept;
   const [error, setError] = useState<string>('');
 
   useEffect(() => {
@@ -85,7 +91,7 @@ export function QrScannerModal({ title, hint, onScan, onClose }: QrScannerModalP
           try {
             const results = await nativeDetector.detect(v);
             const raw = results[0]?.rawValue?.trim();
-            if (raw && (raw.startsWith('M1') || raw.startsWith('M2') || raw.startsWith('MT1') || raw.startsWith('MT2'))) {
+            if (raw && acceptRef.current(raw)) {
               stopped = true;
               onScanRef.current(raw);
               return;
@@ -109,7 +115,7 @@ export function QrScannerModal({ title, hint, onScan, onClose }: QrScannerModalP
         const img = ctx.getImageData(0, 0, w, h);
         const decoded = jsQR(img.data, w, h, { inversionAttempts: 'attemptBoth' });
         const raw = decoded?.data?.trim();
-        if (raw && (raw.startsWith('M1') || raw.startsWith('M2') || raw.startsWith('MT1') || raw.startsWith('MT2'))) {
+        if (raw && acceptRef.current(raw)) {
           stopped = true;
           onScanRef.current(raw);
         }

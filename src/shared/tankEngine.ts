@@ -1970,7 +1970,7 @@ function damageTank(
   events: GameEvent[],
   attacker?: TankState
 ): void {
-  if (!tank.alive || tank.invulnerableTimer > 0 || tank.onThrone) return;
+  if (!tank.alive || tank.disabled || tank.invulnerableTimer > 0 || tank.onThrone) return;
   const killerSkinId = attacker?.skinId;
 
   if (tank.hasShield) {
@@ -2211,6 +2211,12 @@ export function stepWorld(
           fire: false,
         });
 
+    if (tank.disabled) {
+      tank.vx = 0;
+      tank.vy = 0;
+      continue;
+    }
+
     if (tank.onThrone) {
       tank.vx = 0;
       tank.vy = 0;
@@ -2255,13 +2261,30 @@ export function stepWorld(
       }
     }
   }
+  for (const tank of world.tanks) {
+    if (!tank.alive || !tank.disabled) continue;
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (let wIdx = 0; wIdx < world.maze.walls.length; wIdx += 1) {
+        const res = resolveCircleVsWall(tank.x, tank.y, TANK_RADIUS, world.maze.walls[wIdx]);
+        tank.x = res.x;
+        tank.y = res.y;
+      }
+      if (polyEdges.length > 0) {
+        const pRes = resolveCircleVsPolygon(tank.x, tank.y, TANK_RADIUS, polyEdges);
+        tank.x = pRes.x;
+        tank.y = pRes.y;
+      }
+    }
+    tank.x = clamp(tank.x, TANK_RADIUS + 2, world.maze.width - TANK_RADIUS - 2);
+    tank.y = clamp(tank.y, TANK_RADIUS + 2, world.maze.height - TANK_RADIUS - 2);
+  }
 
   // Power-up pickups
   for (let pIdx = world.powerUps.length - 1; pIdx >= 0; pIdx -= 1) {
     const pu = world.powerUps[pIdx];
     pu.bobPhase += dt * 3;
     for (const tank of world.tanks) {
-      if (!tank.alive || tank.onThrone) continue;
+      if (!tank.alive || tank.disabled || tank.onThrone) continue;
       const dSq = (tank.x - pu.x) ** 2 + (tank.y - pu.y) ** 2;
       if (dSq <= (TANK_RADIUS + 16) ** 2) {
         if (pu.type === 'SHIELD') {
@@ -2303,7 +2326,7 @@ export function stepWorld(
   if (world.gameMode === 'control' && world.controlZone) {
     const cz = world.controlZone;
     const inside = world.tanks.filter(
-      (t) => t.alive && (t.x - cz.x) ** 2 + (t.y - cz.y) ** 2 <= cz.radius ** 2
+      (t) => t.alive && !t.disabled && (t.x - cz.x) ** 2 + (t.y - cz.y) ** 2 <= cz.radius ** 2
     );
 
     if (inside.length >= 2) {
@@ -2398,7 +2421,7 @@ export function stepWorld(
 
       if (!flag.carrierId) {
         for (const tank of world.tanks) {
-          if (!tank.alive || !tank.team) continue;
+          if (!tank.alive || tank.disabled || !tank.team) continue;
           if ((tank.x - flag.x) ** 2 + (tank.y - flag.y) ** 2 <= (TANK_RADIUS + 14) ** 2) {
             if (tank.team === flag.team && !flag.atHome) {
               flag.x = flag.homeX;
@@ -2468,10 +2491,10 @@ export function stepWorld(
     }
   } else if (world.gameMode === 'classic' && world.tanks.length >= 2) {
     const isThroneMap = world.maze.theme === 'throne';
-    const aliveTanks = world.tanks.filter((t) => t.alive && (!isThroneMap || !t.onThrone));
+    const aliveTanks = world.tanks.filter((t) => t.alive && !t.disabled && (!isThroneMap || !t.onThrone));
     const totalFighters = isThroneMap
-      ? world.tanks.filter((t) => !t.onThrone).length
-      : world.tanks.length;
+      ? world.tanks.filter((t) => !t.onThrone && !t.disabled).length
+      : world.tanks.filter((t) => !t.disabled).length;
     if (totalFighters >= 2 ? aliveTanks.length <= 1 : aliveTanks.length === 0) {
       if (world.phaseTimer <= 0) {
         world.phaseTimer = 1.5;
@@ -2636,7 +2659,7 @@ function stepBulletsOnly(
     const isTributeMissile = world.maze.theme === 'tribute' && b.kind === 'missile';
     if (b.kind === 'missile' && b.ttl < b.maxTtl - (isTributeMissile ? 0.12 : 0.35)) {
       const enemies = world.tanks.filter(
-        (t) => t.alive && t.id !== b.ownerId && (!ownerTank || !areAllies(world, ownerTank, t))
+        (t) => t.alive && !t.disabled && t.id !== b.ownerId && (!ownerTank || !areAllies(world, ownerTank, t))
       );
       if (enemies.length > 0) {
         let bestEnemy = enemies[0];

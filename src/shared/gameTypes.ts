@@ -475,6 +475,7 @@ export interface TankState {
   sandSink?: number;
   onThrone?: boolean;
   roundKills?: number;
+  disabled?: boolean;
 }
 
 export type BulletKind = 'standard' | 'triple' | 'gatling' | 'missile' | 'mine' | 'phase_bomb';
@@ -606,6 +607,8 @@ export interface GameWorldState {
   pendingThroneTankId?: string | null;
 }
 
+export type ConnectionRole = 'player' | 'display';
+
 export interface RoomPlayerInfo {
   id: string;
   name: string;
@@ -613,6 +616,7 @@ export interface RoomPlayerInfo {
   team?: TeamId;
   avatarId?: AvatarId;
   skinId?: TankSkinId;
+  role?: ConnectionRole;
   isHost: boolean;
   isBot: boolean;
   connected: boolean;
@@ -633,6 +637,9 @@ export interface RoomSummary {
   players: RoomPlayerInfo[];
   sourceUrl?: string;
   isExternalPeer?: boolean;
+  isRoyale?: boolean;
+  displayConnected?: boolean;
+  royaleDisplayClosesAt?: number | null;
 }
 
 export interface NetworkInterfaceInfo {
@@ -689,7 +696,19 @@ export type ClientMessage =
   | { type: 'room:start' }
   | { type: 'room:rematch' }
   | { type: 'input:update'; input: ClientInputState; seq: number }
-  | { type: 'ping'; ts: number };
+  | { type: 'ping'; ts: number }
+  | { type: 'royale:create_display' }
+  | { type: 'royale:display_reconnect'; token: string; roomCode?: string }
+  | {
+      type: 'royale:join';
+      roomCode: string;
+      playerName: string;
+      avatarId?: AvatarId;
+      skinId?: TankSkinId;
+      playerToken?: string;
+    }
+  | { type: 'royale:become_display' }
+  | { type: 'royale:kick'; targetPlayerId: string };
 
 export type ServerMessage =
   | { type: 'welcome'; clientId: string; instanceId: string }
@@ -706,4 +725,25 @@ export type ServerMessage =
       world: Omit<GameWorldState, 'maze'> & { maze?: MazeData };
       events: GameEvent[];
     }
-  | { type: 'pong'; ts: number };
+  | { type: 'pong'; ts: number }
+  | {
+      type: 'royale:display_joined';
+      room: RoomSummary;
+      displayToken: string;
+      world: GameWorldState;
+    }
+  | {
+      type: 'royale:player_joined';
+      room: RoomSummary;
+      playerId: string;
+      playerToken: string;
+      world: GameWorldState;
+    }
+  | {
+      type: 'royale:switched_to_display';
+      room: RoomSummary;
+      displayToken: string;
+      world: GameWorldState;
+    }
+  | { type: 'royale:kicked'; message: string }
+  | { type: 'royale:room_closed'; message: string };

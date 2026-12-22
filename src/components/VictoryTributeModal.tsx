@@ -453,7 +453,7 @@ export function VictoryTributeModal({
             // Exact per-player keyboard/touch slot — ZERO AI hijacking!
             inp = readHumanInput(slotByTankId.get(t.id) ?? 0, false);
           } else if (!isLocalMulti && t.id === (localTankId ?? winnerId) && !t.isBot) {
-            // Solo / Online / P2P: local player drives their own tank smoothly (WASD or Arrows + touch)
+            // Solo / Online / Royale: local player drives their own tank smoothly (WASD or Arrows + touch)
             inp = readHumanInput(0, true);
           } else {
             // Bots / remote non-local players use smooth joystick-steered AI

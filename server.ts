@@ -1,4 +1,4 @@
-import { signaling } from './src/p2p/rooms.ts';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -10,6 +10,7 @@ import type {
   AvatarId,
   ClientInputState,
   ClientMessage,
+  ConnectionRole,
   GameEvent,
   GameModeId,
   GameWorldState,
@@ -40,6 +41,29 @@ export const FIXED_SIM_DT = 1 / 60;
 export const MAX_SIM_STEPS_PER_TICK = 5;
 export const SNAPSHOT_HZ = 50;
 const SNAPSHOT_INTERVAL_SEC = 1 / SNAPSHOT_HZ;
+
+export const ROYALE_MAX_PLAYERS = 10;
+export const ROYALE_PLAYER_DISCONNECT_TIMEOUT_MS =
+  Number(process.env.ROYALE_PLAYER_TIMEOUT_MS) > 0
+    ? Number(process.env.ROYALE_PLAYER_TIMEOUT_MS)
+    : 10 * 60 * 1000;
+export const ROYALE_EMPTY_DISPLAY_TIMEOUT_MS =
+  Number(process.env.ROYALE_EMPTY_TIMEOUT_MS) > 0
+    ? Number(process.env.ROYALE_EMPTY_TIMEOUT_MS)
+    : 5 * 60 * 1000;
+
+// 256-bit cryptographically secure reconnect token (ported from removed src/p2p/rooms.ts pattern)
+function generateSecureToken(): string {
+  return randomBytes(32).toString('hex');
+}
+
+function safeTokenEquals(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -118,6 +142,8 @@ interface ConnectedClient {
   ws: WebSocket;
   roomId: string | null;
   subscribedLobby: boolean;
+  royaleRole?: ConnectionRole;
+  royalePlayerId?: string | null;
 }
 
 interface ServerRoom {
@@ -137,6 +163,16 @@ interface ServerRoom {
   snapshotAccumulator: number;
   pendingEvents: GameEvent[];
   lastSentRound: number;
+  // Royale extensions (unused on legacy /ws rooms)
+  isRoyale?: boolean;
+  displayClientId?: string | null;
+  displayToken?: string | null;
+  displayConnected?: boolean;
+  lockedDisplayIds?: Set<string>;
+  playerTokens?: Map<string, string>;
+  disconnectedTimers?: Map<string, NodeJS.Timeout>;
+  emptyDisplayTimer?: NodeJS.Timeout | null;
+  royaleDisplayClosesAt?: number | null;
 }
 
 const clients = new Map<string, ConnectedClient>();
@@ -211,19 +247,22 @@ function pickBalancedTeam(players: Array<{ team?: TeamId }>): TeamId {
 }
 
 function toRoomSummary(room: ServerRoom): RoomSummary {
-  const host = room.players.find((p) => p.isHost) ?? room.players[0];
+  const host = room.players.find((p) => p.isHost && p.role !== 'display') ?? room.players[0];
   return {
     id: room.id,
     code: room.code,
     name: room.name,
-    hostName: host ? host.name : 'Host',
+    hostName: host ? host.name : room.isRoyale ? 'Chưa có chủ phòng' : 'Host',
     gameMode: room.config.gameMode ?? 'classic',
     playerCount: room.players.length,
-    maxPlayers: 0,
+    maxPlayers: room.isRoyale ? ROYALE_MAX_PLAYERS : 0,
     phase: room.world.phase,
     targetScore: room.config.targetScore,
     mazeScale: room.config.mazeScale,
     mapTheme: room.config.mapTheme ?? 'random',
+    isRoyale: room.isRoyale ? true : undefined,
+    displayConnected: room.isRoyale ? Boolean(room.displayConnected && room.displayClientId) : undefined,
+    royaleDisplayClosesAt: room.isRoyale ? room.royaleDisplayClosesAt ?? null : undefined,
     players: room.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -231,6 +270,7 @@ function toRoomSummary(room: ServerRoom): RoomSummary {
       team: p.team,
       avatarId: p.avatarId,
       skinId: p.skinId,
+      role: 'player',
       isHost: p.isHost,
       isBot: p.isBot,
       connected: p.connected,
@@ -239,7 +279,9 @@ function toRoomSummary(room: ServerRoom): RoomSummary {
 }
 
 function getAllLocalRoomSummaries(): RoomSummary[] {
-  return Array.from(rooms.values()).map(toRoomSummary);
+  return Array.from(rooms.values())
+    .filter((r) => !r.isRoyale)
+    .map(toRoomSummary);
 }
 
 function getExternalPeersList(): LocalDiscoveryPeer[] {
@@ -271,16 +313,144 @@ function broadcastLobbyList(): void {
   }
 }
 
+function broadcastToRoomConnections(room: ServerRoom, msg: ServerMessage): void {
+  const payload = JSON.stringify(msg);
+  for (const p of room.players) {
+    if (p.clientId) {
+      const c = clients.get(p.clientId);
+      if (c && c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(payload);
+      }
+    }
+  }
+  if (room.isRoyale && room.displayClientId) {
+    const dc = clients.get(room.displayClientId);
+    if (dc && dc.ws.readyState === WebSocket.OPEN) {
+      dc.ws.send(payload);
+    }
+  }
+}
+
 function broadcastRoomUpdate(room: ServerRoom): void {
-  const summary = toRoomSummary(room);
+  broadcastToRoomConnections(room, { type: 'room:updated', room: toRoomSummary(room) });
+}
+
+function clearEmptyDisplayTimer(room: ServerRoom): void {
+  if (room.emptyDisplayTimer) {
+    clearTimeout(room.emptyDisplayTimer);
+    room.emptyDisplayTimer = null;
+  }
+  room.royaleDisplayClosesAt = null;
+}
+
+function destroyRoyaleRoom(room: ServerRoom, reason: string): void {
+  clearEmptyDisplayTimer(room);
+  if (room.disconnectedTimers) {
+    for (const t of room.disconnectedTimers.values()) clearTimeout(t);
+    room.disconnectedTimers.clear();
+  }
+  const msg: ServerMessage = { type: 'royale:room_closed', message: reason };
+  broadcastToRoomConnections(room, msg);
   for (const p of room.players) {
     if (p.clientId) {
       const c = clients.get(p.clientId);
       if (c) {
-        sendJson(c.ws, { type: 'room:updated', room: summary });
+        c.roomId = null;
+        c.royaleRole = undefined;
+        c.royalePlayerId = null;
       }
     }
   }
+  if (room.displayClientId) {
+    const dc = clients.get(room.displayClientId);
+    if (dc) {
+      dc.roomId = null;
+      dc.royaleRole = undefined;
+      dc.royalePlayerId = null;
+    }
+  }
+  rooms.delete(room.id);
+}
+
+function refreshEmptyDisplayTimer(room: ServerRoom): void {
+  if (!room.isRoyale) return;
+  const connectedHumans = room.players.filter((p) => !p.isBot && p.connected).length;
+  const hasDisconnectedPending = (room.disconnectedTimers?.size ?? 0) > 0;
+  if (connectedHumans === 0 && room.displayConnected && room.displayClientId) {
+    if (!room.emptyDisplayTimer) {
+      room.royaleDisplayClosesAt = Date.now() + ROYALE_EMPTY_DISPLAY_TIMEOUT_MS;
+      room.emptyDisplayTimer = setTimeout(() => {
+        if (!rooms.has(room.id)) return;
+        destroyRoyaleRoom(room, 'Phòng đã đóng vì không còn người chơi trong 5 phút.');
+      }, ROYALE_EMPTY_DISPLAY_TIMEOUT_MS);
+      room.emptyDisplayTimer.unref?.();
+    }
+  } else if (connectedHumans > 0) {
+    clearEmptyDisplayTimer(room);
+  } else if (!room.displayConnected && !hasDisconnectedPending) {
+    destroyRoyaleRoom(room, 'Phòng Royale đã đóng.');
+  }
+}
+
+function migrateRoyaleHost(room: ServerRoom): void {
+  // Never assign host to a display connection or disconnected/bot member.
+  const candidates = room.players.filter((p) => !p.isBot && p.connected && p.clientId && p.role !== 'display');
+  for (const p of room.players) {
+    p.isHost = false;
+  }
+  if (candidates.length > 0) {
+    candidates[0].isHost = true;
+    room.hostClientId = candidates[0].clientId ?? '';
+  } else {
+    room.hostClientId = '';
+  }
+}
+
+function permanentlyRemoveRoyalePlayer(room: ServerRoom, playerId: string): void {
+  const timer = room.disconnectedTimers?.get(playerId);
+  if (timer) {
+    clearTimeout(timer);
+    room.disconnectedTimers?.delete(playerId);
+  }
+  const idx = room.players.findIndex((p) => p.id === playerId);
+  if (idx !== -1) {
+    const wasHost = room.players[idx].isHost;
+    room.players.splice(idx, 1);
+    delete room.inputs[playerId];
+    delete room.pendingFire[playerId];
+    delete room.pendingSeq[playerId];
+    delete room.lastProcessedSeq[playerId];
+
+    if (room.world.phase !== 'WAITING') {
+      const tankIdx = room.world.tanks.findIndex((t) => t.id === playerId);
+      if (tankIdx !== -1) {
+        room.world.tanks.splice(tankIdx, 1);
+      }
+      if (room.world.flags) {
+        for (const flag of room.world.flags) {
+          if (flag.carrierId === playerId) {
+            flag.carrierId = null;
+          }
+        }
+      }
+      if (room.world.controlZone?.ownerId === playerId) {
+        room.world.controlZone.ownerId = null;
+        room.world.controlZone.ownerColor = null;
+      }
+      if (room.world.controlZone?.capturingId === playerId) {
+        room.world.controlZone.capturingId = null;
+        room.world.controlZone.capturingColor = null;
+        room.world.controlZone.progress = 0;
+      }
+    } else {
+      room.world = createInitialWaitingWorld(room.players, room.config);
+    }
+
+    if (wasHost) {
+      migrateRoyaleHost(room);
+    }
+  }
+  room.playerTokens?.delete(playerId);
 }
 
 function generateRoomCode(): string {
@@ -307,12 +477,86 @@ function createInitialWaitingWorld(players: RoomPlayerInfo[], config: MatchConfi
   return world;
 }
 
-function removeClientFromRoom(client: ConnectedClient): void {
+function removeClientFromRoom(client: ConnectedClient, isExplicitLeave = false): void {
   if (!client.roomId) return;
   const room = rooms.get(client.roomId);
   client.roomId = null;
+  const prevRole = client.royaleRole;
+  const prevPlayerId = client.royalePlayerId;
+  client.royaleRole = undefined;
+  client.royalePlayerId = null;
   if (!room) return;
 
+  // Royale room lifecycle (separate from legacy /ws rooms)
+  if (room.isRoyale) {
+    if (prevRole === 'display' || room.displayClientId === client.id) {
+      room.displayClientId = null;
+      room.displayConnected = false;
+      refreshEmptyDisplayTimer(room);
+      if (rooms.has(room.id)) {
+        broadcastRoomUpdate(room);
+      }
+      return;
+    }
+
+    const playerId = prevPlayerId ?? client.id;
+    const idx = room.players.findIndex((p) => p.id === playerId);
+    if (idx === -1) return;
+
+    if (isExplicitLeave) {
+      permanentlyRemoveRoyalePlayer(room, playerId);
+      refreshEmptyDisplayTimer(room);
+      if (rooms.has(room.id)) {
+        broadcastRoomUpdate(room);
+      }
+      return;
+    }
+
+    // Abrupt disconnect: keep tank on map, disabled & damage-immune, remove after 10 min
+    const player = room.players[idx];
+    const wasHost = player.isHost;
+    player.connected = false;
+    player.clientId = null;
+    player.isHost = false;
+    delete room.inputs[playerId];
+    delete room.pendingFire[playerId];
+    delete room.pendingSeq[playerId];
+    delete room.lastProcessedSeq[playerId];
+
+    if (room.world.phase !== 'WAITING') {
+      const tank = room.world.tanks.find((t) => t.id === playerId);
+      if (tank) {
+        tank.disabled = true;
+        tank.vx = 0;
+        tank.vy = 0;
+      }
+    }
+
+    if (wasHost) {
+      migrateRoyaleHost(room);
+    }
+
+    const existingTimer = room.disconnectedTimers?.get(playerId);
+    if (existingTimer) clearTimeout(existingTimer);
+    const removalTimer = setTimeout(() => {
+      if (!rooms.has(room.id)) return;
+      permanentlyRemoveRoyalePlayer(room, playerId);
+      refreshEmptyDisplayTimer(room);
+      if (rooms.has(room.id)) {
+        broadcastRoomUpdate(room);
+      }
+    }, ROYALE_PLAYER_DISCONNECT_TIMEOUT_MS);
+    removalTimer.unref?.();
+    room.disconnectedTimers?.set(playerId, removalTimer);
+
+    refreshEmptyDisplayTimer(room);
+    if (rooms.has(room.id)) {
+      broadcastRoomUpdate(room);
+    }
+    return;
+  }
+
+  // Legacy /ws room removal (100% unchanged)
   const idx = room.players.findIndex((p) => p.clientId === client.id);
   if (idx !== -1) {
     const wasHost = room.players[idx].isHost;
@@ -373,6 +617,303 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       rooms: getAllLocalRoomSummaries(),
       peers: getExternalPeersList(),
     });
+    return;
+  }
+
+  // ===== ROYALE HANDLERS (separate from legacy /ws room:create / room:join) =====
+  if (msg.type === 'royale:create_display') {
+    removeClientFromRoom(client, true);
+    const roomId = `royale_${Date.now()}_${randomBytes(3).toString('hex')}`;
+    const code = generateRoomCode();
+    const displayToken = generateSecureToken();
+    const config: MatchConfig = {
+      targetScore: 5,
+      powerUpsEnabled: true,
+      friendlyFire: true,
+      mazeScale: 'standard',
+      gameMode: 'classic',
+      mapTheme: 'random',
+    };
+    const room: ServerRoom = {
+      id: roomId,
+      code,
+      name: `Royale ${code}`,
+      hostClientId: '',
+      config,
+      players: [],
+      inputs: {},
+      pendingFire: {},
+      pendingSeq: {},
+      lastProcessedSeq: {},
+      world: createInitialWaitingWorld([], config),
+      lastStepAt: Date.now(),
+      simAccumulator: 0,
+      snapshotAccumulator: 0,
+      pendingEvents: [],
+      lastSentRound: -1,
+      isRoyale: true,
+      displayClientId: client.id,
+      displayToken,
+      displayConnected: true,
+      lockedDisplayIds: new Set<string>(),
+      playerTokens: new Map<string, string>(),
+      disconnectedTimers: new Map<string, NodeJS.Timeout>(),
+      emptyDisplayTimer: null,
+      royaleDisplayClosesAt: null,
+    };
+    rooms.set(roomId, room);
+    client.roomId = roomId;
+    client.royaleRole = 'display';
+    client.royalePlayerId = null;
+    refreshEmptyDisplayTimer(room);
+
+    sendJson(client.ws, {
+      type: 'royale:display_joined',
+      room: toRoomSummary(room),
+      displayToken,
+      world: room.world,
+    });
+    return;
+  }
+
+  if (msg.type === 'royale:display_reconnect') {
+    const token = typeof msg.token === 'string' ? msg.token.trim() : '';
+    if (!token) {
+      sendJson(client.ws, { type: 'room:error', message: 'Thiếu mã kết nối màn hình.' });
+      return;
+    }
+    const targetRoom = Array.from(rooms.values()).find(
+      (r) => r.isRoyale && safeTokenEquals(r.displayToken, token)
+    );
+    if (!targetRoom) {
+      sendJson(client.ws, { type: 'room:error', message: 'Phòng Royale không còn tồn tại hoặc mã đã hết hạn.' });
+      return;
+    }
+    if (targetRoom.displayConnected && targetRoom.displayClientId && targetRoom.displayClientId !== client.id) {
+      sendJson(client.ws, { type: 'room:error', message: 'Màn hình hiển thị đang được kết nối ở thiết bị khác.' });
+      return;
+    }
+    if (client.roomId && client.roomId !== targetRoom.id) {
+      removeClientFromRoom(client, true);
+    }
+    targetRoom.displayClientId = client.id;
+    targetRoom.displayConnected = true;
+    client.roomId = targetRoom.id;
+    client.royaleRole = 'display';
+    client.royalePlayerId = null;
+    refreshEmptyDisplayTimer(targetRoom);
+
+    sendJson(client.ws, {
+      type: 'royale:display_joined',
+      room: toRoomSummary(targetRoom),
+      displayToken: targetRoom.displayToken ?? token,
+      world: targetRoom.world,
+    });
+    broadcastRoomUpdate(targetRoom);
+    return;
+  }
+
+  if (msg.type === 'royale:join') {
+    const code = (msg.roomCode || '').replace(/[#\s]+/g, '').toUpperCase();
+    if (!code) {
+      sendJson(client.ws, { type: 'room:error', message: 'Vui lòng nhập mã phòng.' });
+      return;
+    }
+    const targetRoom = Array.from(rooms.values()).find(
+      (r) => r.isRoyale && (r.code.toUpperCase() === code || r.id.toUpperCase() === code)
+    );
+    if (!targetRoom) {
+      sendJson(client.ws, { type: 'room:error', message: `Không tìm thấy phòng Royale mã ${code}.` });
+      return;
+    }
+
+    const incomingToken = typeof msg.playerToken === 'string' ? msg.playerToken.trim() : '';
+
+    // Prevent permanently locked display-switched identity from returning as a player (D32)
+    if (
+      targetRoom.lockedDisplayIds?.has(client.id) ||
+      (incomingToken && targetRoom.lockedDisplayIds?.has(incomingToken))
+    ) {
+      sendJson(client.ws, {
+        type: 'room:error',
+        message: 'Bạn đã chuyển sang màn hình hiển thị và không thể quay lại chơi trong trận này.',
+      });
+      return;
+    }
+
+    // Reconnect or duplicate check by playerToken (D21 / D27)
+    if (incomingToken && targetRoom.playerTokens) {
+      let matchedId: string | null = null;
+      for (const [pid, tok] of targetRoom.playerTokens.entries()) {
+        if (safeTokenEquals(tok, incomingToken)) {
+          matchedId = pid;
+          break;
+        }
+      }
+      if (matchedId) {
+        const existing = targetRoom.players.find((p) => p.id === matchedId);
+        if (existing) {
+          if (existing.connected && existing.clientId && existing.clientId !== client.id) {
+            sendJson(client.ws, {
+              type: 'room:error',
+              message: 'Tài khoản này đang kết nối trong phòng ở thiết bị khác.',
+            });
+            return;
+          }
+          // Restore disconnected player & cancel 10-min timer
+          const timer = targetRoom.disconnectedTimers?.get(matchedId);
+          if (timer) {
+            clearTimeout(timer);
+            targetRoom.disconnectedTimers?.delete(matchedId);
+          }
+          existing.connected = true;
+          existing.clientId = client.id;
+          client.roomId = targetRoom.id;
+          client.royaleRole = 'player';
+          client.royalePlayerId = matchedId;
+
+          if (targetRoom.world.phase !== 'WAITING') {
+            const tank = targetRoom.world.tanks.find((t) => t.id === matchedId);
+            if (tank) {
+              tank.disabled = false;
+            }
+          }
+          if (!targetRoom.hostClientId || !targetRoom.players.some((p) => p.isHost && p.connected)) {
+            migrateRoyaleHost(targetRoom);
+          }
+          refreshEmptyDisplayTimer(targetRoom);
+          sendJson(client.ws, {
+            type: 'royale:player_joined',
+            room: toRoomSummary(targetRoom),
+            playerId: matchedId,
+            playerToken: incomingToken,
+            world: targetRoom.world,
+          });
+          broadcastRoomUpdate(targetRoom);
+          return;
+        }
+      }
+    }
+
+    // Same socket duplicate join
+    if (client.roomId === targetRoom.id && client.royaleRole === 'player' && client.royalePlayerId) {
+      const tok = targetRoom.playerTokens?.get(client.royalePlayerId) ?? '';
+      sendJson(client.ws, {
+        type: 'royale:player_joined',
+        room: toRoomSummary(targetRoom),
+        playerId: client.royalePlayerId,
+        playerToken: tok,
+        world: targetRoom.world,
+      });
+      return;
+    }
+
+    const humanCount = targetRoom.players.filter((p) => !p.isBot).length;
+    if (humanCount >= ROYALE_MAX_PLAYERS) {
+      sendJson(client.ws, { type: 'room:error', message: `Phòng Royale đã đủ tối đa ${ROYALE_MAX_PLAYERS} người chơi.` });
+      return;
+    }
+
+    const mode = targetRoom.config.gameMode ?? 'classic';
+    const allowMidGameJoin = targetRoom.world.phase === 'PLAYING' && mode !== 'classic';
+    if (targetRoom.world.phase !== 'WAITING' && !allowMidGameJoin) {
+      sendJson(client.ws, { type: 'room:error', message: 'Trận đấu trong phòng Royale này đã bắt đầu.' });
+      return;
+    }
+
+    removeClientFromRoom(client, true);
+
+    const playerId = client.id;
+    const playerToken = generateSecureToken();
+    const usedColors = new Set(targetRoom.players.map((p) => p.color));
+    const nextColor =
+      TANK_COLOR_ORDER.find((c) => !usedColors.has(c)) ??
+      TANK_COLOR_ORDER[targetRoom.players.length % TANK_COLOR_ORDER.length];
+    const cleanName =
+      (msg.playerName || `Người chơi ${targetRoom.players.length + 1}`).trim().slice(0, 18) ||
+      `Người chơi ${targetRoom.players.length + 1}`;
+    const assignedTeam = pickBalancedTeam(targetRoom.players);
+    const assignedAvatar = sanitizeAvatar(msg.avatarId);
+    const assignedSkin = sanitizeSkin(msg.skinId);
+    const hasConnectedHost = targetRoom.players.some((p) => !p.isBot && p.isHost && p.connected);
+    const isHost = !hasConnectedHost;
+
+    if (isHost) {
+      for (const p of targetRoom.players) p.isHost = false;
+      targetRoom.hostClientId = client.id;
+    }
+
+    targetRoom.players.push({
+      id: playerId,
+      clientId: client.id,
+      name: cleanName,
+      color: nextColor,
+      team: assignedTeam,
+      avatarId: assignedAvatar,
+      skinId: assignedSkin,
+      role: 'player',
+      isHost,
+      isBot: false,
+      connected: true,
+    });
+    targetRoom.playerTokens?.set(playerId, playerToken);
+
+    if (targetRoom.world.phase === 'WAITING') {
+      targetRoom.world = createInitialWaitingWorld(targetRoom.players, targetRoom.config);
+    } else if (allowMidGameJoin) {
+      const m = targetRoom.world.maze;
+      const sx =
+        mode === 'ctf' || mode === 'tdm'
+          ? assignedTeam === 'blue'
+            ? (m.cols - 0.5) * m.cellSize
+            : 0.5 * m.cellSize
+          : 0.5 * m.cellSize;
+      const sy = (Math.floor(m.rows / 2) + 0.5) * m.cellSize;
+      targetRoom.world.tanks.push({
+        id: playerId,
+        name: cleanName,
+        color:
+          mode === 'ctf' || mode === 'tdm'
+            ? assignedTeam === 'blue'
+              ? 'cobalt'
+              : 'crimson'
+            : nextColor,
+        team: mode === 'ctf' || mode === 'tdm' ? assignedTeam : undefined,
+        avatarId: assignedAvatar,
+        skinId: assignedSkin,
+        x: sx,
+        y: sy,
+        angle: assignedTeam === 'blue' ? Math.PI : 0,
+        vx: 0,
+        vy: 0,
+        alive: true,
+        respawnTimer: 0,
+        score: 0,
+        isBot: false,
+        botDifficulty: 'normal',
+        activePowerUp: null,
+        powerUpAmmo: 0,
+        hasShield: false,
+        maxBullets: 5,
+        cooldown: 0.3,
+        recoil: 0,
+        invulnerableTimer: 1.6,
+      });
+    }
+
+    client.roomId = targetRoom.id;
+    client.royaleRole = 'player';
+    client.royalePlayerId = playerId;
+    refreshEmptyDisplayTimer(targetRoom);
+
+    sendJson(client.ws, {
+      type: 'royale:player_joined',
+      room: toRoomSummary(targetRoom),
+      playerId,
+      playerToken,
+      world: targetRoom.world,
+    });
+    broadcastRoomUpdate(targetRoom);
     return;
   }
 
@@ -456,7 +997,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       return;
     }
     const targetRoom = Array.from(rooms.values()).find(
-      (r) => r.code.toUpperCase() === code || r.id.toUpperCase() === code
+      (r) => !r.isRoyale && (r.code.toUpperCase() === code || r.id.toUpperCase() === code)
     );
     if (!targetRoom) {
       const peerMatch = getExternalPeersList()
@@ -574,13 +1115,86 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
   }
 
   if (msg.type === 'room:leave') {
-    removeClientFromRoom(client);
+    removeClientFromRoom(client, true);
     sendJson(client.ws, { type: 'room:left' });
     return;
   }
 
   const room = client.roomId ? rooms.get(client.roomId) : undefined;
   if (!room) return;
+
+  // Royale-specific actions
+  if (msg.type === 'royale:become_display') {
+    if (!room.isRoyale || client.royaleRole !== 'player') return;
+    if (room.displayConnected && room.displayClientId) {
+      sendJson(client.ws, {
+        type: 'room:error',
+        message: 'Phòng hiện đã có màn hình hiển thị.',
+      });
+      return;
+    }
+    const playerId = client.royalePlayerId ?? client.id;
+    const oldToken = room.playerTokens?.get(playerId);
+    // Permanently lock this identity out of player role for this match (D32)
+    room.lockedDisplayIds?.add(client.id);
+    room.lockedDisplayIds?.add(playerId);
+    if (oldToken) room.lockedDisplayIds?.add(oldToken);
+
+    permanentlyRemoveRoyalePlayer(room, playerId);
+
+    const newDisplayToken = generateSecureToken();
+    room.displayToken = newDisplayToken;
+    room.displayClientId = client.id;
+    room.displayConnected = true;
+    client.royaleRole = 'display';
+    client.royalePlayerId = null;
+
+    refreshEmptyDisplayTimer(room);
+    sendJson(client.ws, {
+      type: 'royale:switched_to_display',
+      room: toRoomSummary(room),
+      displayToken: newDisplayToken,
+      world: room.world,
+    });
+    broadcastRoomUpdate(room);
+    return;
+  }
+
+  if (msg.type === 'royale:kick') {
+    if (!room.isRoyale || client.royaleRole !== 'player' || room.hostClientId !== client.id) {
+      sendJson(client.ws, { type: 'room:error', message: 'Chỉ chủ phòng mới có quyền đuổi người chơi.' });
+      return;
+    }
+    const targetPlayerId = msg.targetPlayerId;
+    if (!targetPlayerId || targetPlayerId === (client.royalePlayerId ?? client.id)) {
+      return;
+    }
+    const target = room.players.find((p) => p.id === targetPlayerId && !p.isBot);
+    if (!target) return;
+    const targetClientId = target.clientId;
+    permanentlyRemoveRoyalePlayer(room, targetPlayerId);
+    if (targetClientId) {
+      const tc = clients.get(targetClientId);
+      if (tc) {
+        tc.roomId = null;
+        tc.royaleRole = undefined;
+        tc.royalePlayerId = null;
+        sendJson(tc.ws, { type: 'royale:kicked', message: 'Chủ phòng đã mời bạn ra khỏi phòng.' });
+      }
+    }
+    refreshEmptyDisplayTimer(room);
+    if (rooms.has(room.id)) {
+      broadcastRoomUpdate(room);
+    }
+    return;
+  }
+
+  // Display connections are strictly view-only — reject all player/host mutations
+  if (room.isRoyale && client.royaleRole === 'display') {
+    return;
+  }
+
+  const actorId = room.isRoyale ? (client.royalePlayerId ?? client.id) : client.id;
 
   if (msg.type === 'room:add_bot') {
     if (room.hostClientId !== client.id || room.world.phase !== 'WAITING') {
@@ -625,10 +1239,10 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
   if (msg.type === 'room:set_team') {
     if (room.world.phase !== 'WAITING') return;
     const nextTeam: TeamId = msg.team === 'blue' ? 'blue' : 'red';
-    const targetId = msg.targetPlayerId && room.hostClientId === client.id ? msg.targetPlayerId : client.id;
+    const targetId = msg.targetPlayerId && room.hostClientId === client.id ? msg.targetPlayerId : actorId;
     const target = room.players.find((p) => p.id === targetId);
     if (!target) return;
-    if (target.id !== client.id && !(room.hostClientId === client.id && target.isBot)) return;
+    if (target.id !== actorId && !(room.hostClientId === client.id && target.isBot)) return;
     target.team = nextTeam;
     room.world = createInitialWaitingWorld(room.players, room.config);
     broadcastRoomUpdate(room);
@@ -637,7 +1251,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
 
   if (msg.type === 'room:update_profile') {
     if (room.world.phase !== 'WAITING') return;
-    const me = room.players.find((p) => p.id === client.id);
+    const me = room.players.find((p) => p.id === actorId);
     if (!me) return;
     const nextName = (msg.playerName || '').trim().slice(0, 18);
     if (nextName) me.name = nextName;
@@ -729,12 +1343,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       world: serializeWorldForSnapshot(room.world, true),
       events: [],
     };
-    for (const p of room.players) {
-      if (p.clientId) {
-        const c = clients.get(p.clientId);
-        if (c) sendJson(c.ws, snap);
-      }
-    }
+    broadcastToRoomConnections(room, snap);
     broadcastRoomUpdate(room);
     broadcastLobbyList();
     return;
@@ -743,11 +1352,11 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
   if (msg.type === 'input:update') {
     const incomingSeq = Number(msg.seq ?? 0);
     if (Number.isFinite(incomingSeq) && incomingSeq > 0) {
-      const prevSeq = room.pendingSeq[client.id] ?? 0;
+      const prevSeq = room.pendingSeq[actorId] ?? 0;
       if (incomingSeq <= prevSeq) {
         return;
       }
-      room.pendingSeq[client.id] = incomingSeq;
+      room.pendingSeq[actorId] = incomingSeq;
     }
 
     const rawJx = Number(msg.input?.joyX ?? 0);
@@ -756,9 +1365,9 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     const joyY = Number.isFinite(rawJy) ? Math.max(-1, Math.min(1, rawJy)) : 0;
     const firePressed = Boolean(msg.input?.fire);
     if (firePressed) {
-      room.pendingFire[client.id] = true;
+      room.pendingFire[actorId] = true;
     }
-    room.inputs[client.id] = {
+    room.inputs[actorId] = {
       up: Boolean(msg.input?.up),
       down: Boolean(msg.input?.down),
       left: Boolean(msg.input?.left),
@@ -866,6 +1475,16 @@ setInterval(() => {
           }
         }
       }
+      if (room.isRoyale && room.displayClientId) {
+        const dc = clients.get(room.displayClientId);
+        if (
+          dc &&
+          dc.ws.readyState === WebSocket.OPEN &&
+          (mustDeliver || dc.ws.bufferedAmount < 65536)
+        ) {
+          dc.ws.send(payloadStr);
+        }
+      }
 
       if (phaseChanged) {
         broadcastRoomUpdate(room);
@@ -968,23 +1587,13 @@ async function startServer(): Promise<void> {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
-  const p2p = signaling();
   server.on('upgrade', (req, socket, head) => {
-    const path = req.url?.split('?')[0];
-    const endpoint = path === '/p2p' ? p2p : path === '/ws' ? wss : null;
-    if (!endpoint) { if (IS_PRODUCTION) socket.destroy(); return; }
-    if (endpoint === p2p && req.headers.origin) {
-      const stripDefaultPort = (host: string) => host.replace(/:(80|443)$/, '').toLowerCase();
-      const fwdHost = String(req.headers['x-forwarded-host'] ?? '').split(',')[0].trim();
-      const allowedHosts = new Set([req.headers.host, fwdHost].filter(Boolean).map((h) => stripDefaultPort(String(h))));
-      try {
-        const originHost = stripDefaultPort(new URL(req.headers.origin).host);
-        if (!allowedHosts.has(originHost)) return socket.destroy();
-      } catch {
-        return socket.destroy();
-      }
+    const reqPath = req.url?.split('?')[0];
+    if (reqPath !== '/ws') {
+      if (IS_PRODUCTION) socket.destroy();
+      return;
     }
-    endpoint.handleUpgrade(req, socket, head, ws => endpoint.emit('connection', ws, req));
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   });
 
   wss.on('connection', (ws) => {

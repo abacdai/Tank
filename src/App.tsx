@@ -1,15 +1,14 @@
-import { P2PClient, idle } from './p2p/P2PClient.ts';
-import { P2PBadge, P2PLobby } from './components/P2PLobby.tsx';
-import { Radio } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Gamepad2,
+  Monitor,
   Palette,
   Pause,
   Pencil,
   Play,
   RotateCcw,
+  Smartphone,
   Users,
   Volume2,
   VolumeX,
@@ -56,8 +55,12 @@ import { TankPredictor } from './net/prediction.ts';
 import { NetImpairmentSimulator, getNetSimConfig } from './net/netSim.ts';
 import { soundFx } from './utils/soundFx.ts';
 
-type ScreenMode = 'P2P' | 'TITLE_MENU' | 'HOTSPOT_LOBBY' | 'PLAYING';
-type PlayMode = 'solo' | 'duel2p' | 'lan' | 'p2p';
+import { RoyaleDisplay } from './components/RoyaleDisplay.tsx';
+import { RoyaleController } from './components/RoyaleController.tsx';
+
+type ScreenMode = 'TITLE_MENU' | 'HOTSPOT_LOBBY' | 'PLAYING';
+type PlayMode = 'solo' | 'duel2p' | 'lan';
+type RoyaleRoute = 'none' | 'picker' | 'display' | 'controller';
 
 const EMPTY_INPUT: ClientInputState = {
   up: false,
@@ -72,6 +75,8 @@ const EMPTY_INPUT: ClientInputState = {
 export default function App() {
   const [screen, setScreen] = useState<ScreenMode>('TITLE_MENU');
   const [playMode, setPlayMode] = useState<PlayMode>('solo');
+  const [royaleRoute, setRoyaleRoute] = useState<RoyaleRoute>('none');
+  const [royaleJoinCode, setRoyaleJoinCode] = useState<string>('');
   const [soloBotCount, setSoloBotCount] = useState<number>(2);
   const [selectedMapTheme, setSelectedMapTheme] = useState<MazeThemeSelection>('random');
   const [mapSelectorUnlocked, setMapSelectorUnlocked] = useState(false);
@@ -264,7 +269,6 @@ export default function App() {
   // Throttled HUD mirror of world state
   const [hudWorld, setHudWorld] = useState<GameWorldState | null>(null);
   const lastLanHudSigRef = useRef<string>('');
-  const lastP2PHudSigRef = useRef<string>('');
   const lastSentInputRef = useRef<{
     ts: number;
     digitalKey: string;
@@ -384,46 +388,17 @@ export default function App() {
 
   useEffect(() => {
     initAttractWorld();
-    // Check ?room=XXXX in URL (when scanned from a hotspot QR code)
-    // or ?auto=1 (jumped from "Vào room có sẵn" to the host server)
+    // Check URL query params for Royale (?royale_display=1 or ?royale=XXXX) or legacy LAN ?room=XXXX
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      const isAutoJoin = params.get('auto') === '1';
-      if (isAutoJoin) {
-        const nextName = params.get('name')?.trim().slice(0, 24);
-        const rawAvatar = params.get('avatar');
-        const rawSkin = params.get('skin');
-        const nextAvatar = AVATAR_LIST.some((a) => a.id === rawAvatar)
-          ? (rawAvatar as AvatarId)
-          : avatarIdRef.current;
-        const nextSkin = TANK_SKINS.some((s) => s.id === rawSkin)
-          ? (rawSkin as TankSkinId)
-          : skinIdRef.current;
-        const finalName = nextName || playerNameRef.current;
-        if (nextName) setPlayerName(nextName);
-        if (rawAvatar && AVATAR_LIST.some((a) => a.id === rawAvatar)) setAvatarId(nextAvatar);
-        if (rawSkin && TANK_SKINS.some((s) => s.id === rawSkin)) setSkinId(nextSkin);
-        setShowWelcome(false);
-        setOnboarded(true);
-        try {
-          localStorage.setItem('mr_thank_player_name', finalName);
-          localStorage.setItem('mr_thank_avatar_id', nextAvatar);
-          localStorage.setItem('mr_thank_skin_id', nextSkin);
-          localStorage.setItem('mr_thank_onboarded', '1');
-        } catch {
-          // Ignore storage failure
-        }
-        setScreen('P2P');
-        if (!session.current) {
-          const client = createP2PClient({
-            targetScore: 5,
-            mazeScale: 'standard',
-            gameMode: 'classic',
-            powerUpsEnabled: true,
-            friendlyFire: true,
-          });
-          client.connect({ name: finalName, avatarId: nextAvatar, skinId: nextSkin }, 'MRTHNK');
-        }
+      if (params.get('royale_display') === '1') {
+        setRoyaleRoute('display');
+        return;
+      }
+      const royaleCode = params.get('royale');
+      if (royaleCode) {
+        setRoyaleJoinCode(royaleCode.trim().toUpperCase());
+        setRoyaleRoute('controller');
         return;
       }
       const roomCode = params.get('room');
@@ -776,112 +751,6 @@ export default function App() {
     setScreen('PLAYING');
   }, [localPlayers, localPlayerCount, localMultiConfig, selectedMapTheme, avatarId]);
 
-  const session = useRef<P2PClient | null>(null);
-  const [p2pError, setP2PError] = useState('');
-  const [, refreshP2P] = useState(0);
-  const resetP2P = () => {
-    predictorRef.current?.reset();
-    snapshotBufferRef.current?.clear();
-    worldRef.current = null;
-    eventQueueRef.current = [];
-    localInputsRef.current = {};
-    keyInputP1Ref.current = {...idle};
-    keyInputP2Ref.current = {...idle};
-    touchInputRef.current = {...idle};
-    lastP2PHudSigRef.current = '';
-    seqRef.current = 0;
-    setPaused(false);
-  };
-  const sanitizeP2PProfile = () => {
-    const cleanName = playerName.trim().slice(0, 24) || 'Chiến binh';
-    const cleanAvatar: AvatarId = AVATAR_LIST.some((a) => a.id === avatarId) ? avatarId : 'commander';
-    const cleanSkin: TankSkinId = TANK_SKINS.some((s) => s.id === skinId) ? skinId : 'classic';
-    return { name: cleanName, avatarId: cleanAvatar, skinId: cleanSkin };
-  };
-  const createP2PClient = (config: MatchConfig) => {
-    resetP2P();
-    setP2PError('');
-    const client = new P2PClient({
-      refresh: () => refreshP2P(n => n + 1),
-      sequence: n => { seqRef.current = n; },
-      events: events => { eventQueueRef.current.push(...events); },
-      render: (world, frame) => {
-        if (frame.type === 'map') {
-          snapshotBufferRef.current?.clear();
-          predictorRef.current?.reset();
-          eventQueueRef.current = [];
-          seqRef.current = 0;
-          lastP2PHudSigRef.current = '';
-          setPaused(false);
-          setPlayMode('p2p');
-          setScreen('PLAYING');
-        }
-        worldRef.current = world;
-        if (!client.host) {
-          snapshotBufferRef.current?.push(world, frame.time, performance.now(), frame.ack);
-          predictorRef.current?.reconcile(world, client.id, frame.ack[client.id]);
-        }
-        const hudSig = `${frame.type}|${world.roundNumber}|${world.phase}|${
-          world.teamScores ? `${world.teamScores.red}:${world.teamScores.blue}` : ''
-        }|${world.tanks
-          .map(
-            (t) =>
-              `${t.id}:${t.score}:${t.alive ? 1 : 0}:${t.activePowerUp ?? ''}:${t.hasShield ? 1 : 0}:${(t.speedTimer ?? 0) > 0 ? 1 : 0}`
-          )
-          .join(',')}`;
-        if (hudSig !== lastP2PHudSigRef.current) {
-          lastP2PHudSigRef.current = hudSig;
-          setHudWorld({ ...world, tanks: world.tanks.map((t) => ({ ...t })) });
-        }
-      },
-      exit: reason => {
-        resetP2P();
-        session.current = null;
-        setHudWorld(null);
-        setP2PError(reason);
-        setScreen('P2P');
-        refreshP2P(n => n + 1);
-      }
-    }, config);
-    session.current = client;
-    return client;
-  };
-  const connectP2P = (config: MatchConfig, code?: string) => {
-    if (session.current) return;
-    const client = createP2PClient(config);
-    client.connect(sanitizeP2PProfile(), code);
-  };
-  const connectOfflineGuest = (offerToken: string) => {
-    if (session.current) return;
-    const client = createP2PClient({
-      targetScore: 5,
-      mazeScale: 'standard',
-      gameMode: 'classic',
-      powerUpsEnabled: true,
-      friendlyFire: true,
-    });
-    void client.joinOfflineOffer(sanitizeP2PProfile(), offerToken);
-  };
-  useEffect(() => {
-    const leave = () => session.current?.close();
-    const neutral = () => {
-      if (!session.current) return;
-      keyInputP1Ref.current = {...idle};
-      keyInputP2Ref.current = {...idle};
-      touchInputRef.current = {...idle};
-      localInputsRef.current[session.current.id] = idle;
-      session.current.control(idle);
-    };
-    if (paused) neutral();
-    window.addEventListener('blur', neutral);
-    window.addEventListener('pagehide', leave);
-    return () => {
-      window.removeEventListener('blur', neutral);
-      window.removeEventListener('pagehide', leave);
-    };
-  }, [paused]);
-  useEffect(() => () => session.current?.close(), []);
-
   const syncMergedInputs = useCallback(() => {
     const p1: ClientInputState = {
       up: keyInputP1Ref.current.up || touchInputRef.current.up,
@@ -935,21 +804,12 @@ export default function App() {
         };
       }
       localInputsRef.current = merged;
-    } else if (playMode === 'lan' || playMode === 'p2p') {
+    } else if (playMode === 'lan') {
       p1.up = p1.up || keyInputP2Ref.current.up;
       p1.down = p1.down || keyInputP2Ref.current.down;
       p1.left = p1.left || keyInputP2Ref.current.left;
       p1.right = p1.right || keyInputP2Ref.current.right;
       p1.fire = p1.fire || keyInputP2Ref.current.fire;
-
-      if (playMode === 'p2p') {
-        const client = session.current;
-        if (client) {
-          localInputsRef.current[client.id] = p1;
-          client.control(p1);
-        }
-        return;
-      }
       latestLanInputRef.current = p1;
       if (myPlayerIdRef.current) {
         localInputsRef.current[myPlayerIdRef.current] = p1;
@@ -1048,7 +908,7 @@ export default function App() {
         }
       }
 
-      if (screen !== 'PLAYING' || (paused && session.current)) return;
+      if (screen !== 'PLAYING' || paused) return;
 
       let changed = false;
       type BooleanInputKey = 'up' | 'down' | 'left' | 'right' | 'fire';
@@ -1219,7 +1079,6 @@ export default function App() {
   );
 
   const returnToTitle = useCallback(() => {
-    session.current?.close();
     if (playMode === 'lan') {
       sendWs({ type: 'room:leave' });
       setCurrentRoom(null);
@@ -1254,9 +1113,8 @@ export default function App() {
     playMode === 'lan' &&
     (currentRoom?.players.some((p) => p.id === myPlayerId && p.isHost) ?? false);
 
-  const p2p = playMode === 'p2p' ? session.current : null;
-  const predict = playMode === 'lan' || (p2p && !p2p.host);
-  const focusTankId = p2p ? p2p.id : playMode === 'lan' ? myPlayerId : playMode === 'solo' ? 'p1' : null;
+  const predict = playMode === 'lan';
+  const focusTankId = playMode === 'lan' ? myPlayerId : playMode === 'solo' ? 'p1' : null;
 
   const activeSkinMeta = TANK_SKINS.find((s) => s.id === skinId) ?? TANK_SKINS[0];
   const isLocalMultiTouch = playMode === 'duel2p' && localPlayerCount >= 2 && touchMode;
@@ -1354,6 +1212,25 @@ export default function App() {
     ))
   );
 
+  if (royaleRoute === 'display') {
+    return <RoyaleDisplay onExit={() => setRoyaleRoute('none')} />;
+  }
+
+  if (royaleRoute === 'controller') {
+    return (
+      <RoyaleController
+        initialRoomCode={royaleJoinCode}
+        playerName={playerName}
+        avatarId={avatarId}
+        skinId={skinId}
+        onExit={() => {
+          setRoyaleJoinCode('');
+          setRoyaleRoute('none');
+        }}
+      />
+    );
+  }
+
   return (
     <div className="relative h-[100dvh] w-[100dvw] overflow-hidden bg-[#EAE5DA] text-[#1C2026]">
       {screen === 'TITLE_MENU' && (
@@ -1418,11 +1295,14 @@ export default function App() {
                   </span>
                 </button>
 
-                <button type="button" onClick={() => { setP2PError(''); setScreen('P2P'); }}
-                  className="flex items-center gap-3 rounded-xl bg-[#1C2026] px-4 py-2.5 text-left text-white shadow-sm transition-colors hover:bg-[#353941] sm:px-5 sm:py-3.5">
-                  <Radio className="h-5 w-5 shrink-0" />
-                  <span className="font-display text-sm font-bold sm:text-base">Đấu LAN P2P</span>
-                  <span className="ml-auto rounded-md bg-white/15 px-2 py-1 text-[10px] font-bold tracking-wide">WebRTC</span>
+                <button
+                  type="button"
+                  onClick={() => setRoyaleRoute('picker')}
+                  className="flex items-center gap-3 rounded-xl bg-[#1C2026] px-4 py-2.5 text-left text-white shadow-sm transition-colors hover:bg-[#353941] sm:px-5 sm:py-3.5"
+                >
+                  <Monitor className="h-5 w-5 shrink-0" />
+                  <span className="font-display text-sm font-bold sm:text-base">Royale (TV + Điện thoại)</span>
+                  <span className="ml-auto rounded-md bg-white/15 px-2 py-1 text-[10px] font-bold tracking-wide">Online</span>
                 </button>
 
                 <div className="flex items-center gap-2">
@@ -1507,18 +1387,6 @@ export default function App() {
         </div>
       )}
 
-      {screen === 'P2P' && (
-        <P2PLobby
-          session={session.current}
-          error={p2pError}
-          back={returnToTitle}
-          connect={connectP2P}
-          connectOfflineGuest={connectOfflineGuest}
-          playerProfile={{ name: playerName, avatarId, skinId }}
-          allowMapSelection={mapSelectorUnlocked}
-          defaultMapTheme={selectedMapTheme}
-        />
-      )}
       {screen === 'HOTSPOT_LOBBY' && (
         <HotspotLobby
           playerName={playerName}
@@ -1565,7 +1433,7 @@ export default function App() {
         >
           <div className="absolute inset-0">
             <TankCanvas
-              mode={playMode === 'lan' || playMode === 'p2p' ? 'remote' : 'local'}
+              mode={playMode === 'lan' ? 'remote' : 'local'}
               worldRef={worldRef}
               eventQueueRef={eventQueueRef}
               localInputsRef={localInputsRef}
@@ -1617,7 +1485,6 @@ export default function App() {
               </div>
 
               <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
-                {p2p && <P2PBadge session={p2p} />}
                 {playMode === 'lan' && pingMs !== null && (
                   <span
                     className={`rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/90 px-2 py-1 font-mono-tabular text-[11px] font-bold sm:px-2.5 sm:py-1.5 sm:text-xs ${
@@ -1725,7 +1592,7 @@ export default function App() {
                     </button>
                   </div>
 
-                  {!p2p && playMode !== 'lan' && (
+                  {playMode !== 'lan' && (
                     <button
                       type="button"
                       onClick={() =>
@@ -1756,28 +1623,14 @@ export default function App() {
               isLocalMulti={playMode === 'duel2p'}
               localTankId={focusTankId}
               showTouchControls={touchMode}
-              canRematch={
-                p2p
-                  ? p2p.host
-                  : playMode === 'lan'
-                    ? isLanHost
-                    : true
-              }
-              rematchLabel={
-                p2p || playMode === 'lan' ? 'Tái Đấu (Chủ Phòng)' : 'Chơi Lại'
-              }
-              waitingText={
-                p2p
-                  ? 'Đang chờ chủ phòng tái đấu...'
-                  : 'Đang chờ chủ phòng bắt đầu trận mới...'
-              }
+              canRematch={playMode === 'lan' ? isLanHost : true}
+              rematchLabel={playMode === 'lan' ? 'Tái Đấu (Chủ Phòng)' : 'Chơi Lại'}
+              waitingText="Đang chờ chủ phòng bắt đầu trận mới..."
               backLabel={
                 playMode === 'lan' ? 'Rời Phòng về Sảnh Local' : 'Về Màn Hình Chính'
               }
               onRematch={() => {
-                if (p2p) {
-                  p2p.rematch();
-                } else if (playMode === 'lan') {
+                if (playMode === 'lan') {
                   sendWs({ type: 'room:rematch' });
                 } else if (playMode === 'duel2p') {
                   startLocalMultiMatch();
@@ -1855,7 +1708,7 @@ export default function App() {
               Tùy chọn bản đồ
             </h2>
             <p className="mt-1 text-xs font-medium text-[#6B7280]">
-              Đã mở khóa cho chơi 1/2 người, phòng Wi-Fi và P2P.
+              Đã mở khóa cho chơi 1/2 người, phòng Wi-Fi và Royale.
             </p>
             <div className="mt-4 grid grid-cols-2 gap-2">
               {MAZE_THEME_OPTIONS.map((opt) => {
@@ -1896,6 +1749,59 @@ export default function App() {
                 Xong
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {royaleRoute === 'picker' && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/55 p-4 backdrop-blur-[2px]"
+          onClick={() => setRoyaleRoute('none')}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#1C2026]/15 bg-[#FAF8F4] p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="font-display text-lg font-bold text-[#1C2026]">
+              Royale (TV + Điện thoại)
+            </h2>
+            <p className="mt-1 text-xs font-medium text-[#6B7280]">
+              Mở chế độ Màn hình trên TV/laptop và dùng điện thoại quét mã QR để điều khiển (tối đa 10 người).
+            </p>
+            <div className="mt-4 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => setRoyaleRoute('display')}
+                className="flex items-center gap-3 rounded-xl border border-[#1C2026] bg-[#1C2026] px-4 py-3 text-left text-white transition-opacity hover:opacity-90"
+              >
+                <Monitor className="h-5 w-5 shrink-0" />
+                <div>
+                  <div className="font-display text-sm font-bold">Màn hình TV / Laptop</div>
+                  <div className="text-[11px] opacity-80">Hiển thị bàn đấu & mã QR phòng</div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRoyaleJoinCode('');
+                  setRoyaleRoute('controller');
+                }}
+                className="flex items-center gap-3 rounded-xl border border-[#1C2026]/15 bg-white px-4 py-3 text-left text-[#1C2026] transition-colors hover:bg-[#EAE5DA]"
+              >
+                <Smartphone className="h-5 w-5 shrink-0 text-[#D93829]" />
+                <div>
+                  <div className="font-display text-sm font-bold">Điện thoại điều khiển</div>
+                  <div className="text-[11px] text-[#6B7280]">Nhập mã hoặc quét QR để tham gia</div>
+                </div>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRoyaleRoute('none')}
+              className="mt-4 w-full rounded-xl border border-[#1C2026]/15 bg-white py-2.5 text-xs font-bold text-[#6B7280] hover:bg-[#EAE5DA] hover:text-[#1C2026]"
+            >
+              Đóng
+            </button>
           </div>
         </div>
       )}

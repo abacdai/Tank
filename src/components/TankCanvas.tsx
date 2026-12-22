@@ -1877,6 +1877,19 @@ export function TankCanvas({
           ctx.globalAlpha = 1;
         }
 
+        if (tank.disabled) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(107, 114, 128, 0.85)';
+          ctx.fillStyle = 'rgba(156, 163, 175, 0.16)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(0, 0, TANK_RADIUS + 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+
         if (tank.hasShield) {
           ctx.strokeStyle = '#10B981';
           ctx.fillStyle = 'rgba(16, 185, 129, 0.12)';

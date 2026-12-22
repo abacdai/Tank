@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx tests/netcode.test.ts && tsx tests/rooms.test.ts && tsx tests/signaling.test.ts && tsx tests/host.test.ts"
+    "test": "tsx tests/netcode.test.ts && tsx tests/royale.test.ts"
   },
   "engines": {
     "node": ">=22.18.0"
