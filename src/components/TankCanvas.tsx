@@ -31,26 +31,23 @@ import { drawCutBarrelStub, drawRoyalCrown, drawSmilingPoop, drawThroneDais } fr
 import type { SnapshotBuffer } from '../net/snapshotBuffer.ts';
 import type { TankPredictor } from '../net/prediction.ts';
 import { computeMultiplayerTouchLayout } from './touchLayout.ts';
+import {
+  renderBurningCraterGlow,
+  renderParticle,
+  spawnBounceVfx,
+  spawnExplosionVfx,
+  spawnLaserScorchVfx,
+  spawnMuzzleFlashVfx,
+  spawnShieldHitVfx,
+  updateAndEmitBurningSites,
+} from './explosionVfx.ts';
+import type { BurningSite, Particle } from './explosionVfx.ts';
 
 export interface NetCanvasStats {
   interpDelayMs: number;
   bufferSize: number;
   predErrorPx: number;
   pingMs: number;
-}
-
-interface Particle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  life: number;
-  maxLife: number;
-  size: number;
-  color: string;
-  shape: 'circle' | 'rect' | 'ring' | 'star' | 'snow' | 'bolt';
-  rot: number;
-  vRot: number;
 }
 
 interface LaserTrail {
@@ -84,7 +81,7 @@ interface TankCanvasProps {
   touchPlayerCount?: number;
 }
 
-const MAX_PARTICLES = 140;
+const MAX_PARTICLES = 420;
 const EMPTY_CANVAS_INPUT: ClientInputState = {
   up: false,
   down: false,
@@ -200,6 +197,7 @@ export function TankCanvas({
 }: TankCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const particlesRef = useRef<Particle[]>([]);
+  const burningSitesRef = useRef<BurningSite[]>([]);
   const lasersRef = useRef<LaserTrail[]>([]);
   const calloutsRef = useRef<FloatingCallout[]>([]);
   const lastTreadPosRef = useRef<Record<string, { x: number; y: number }>>({});
@@ -886,94 +884,23 @@ export function TankCanvas({
     const spawnParticles = (ev: GameEvent) => {
       const palColor = ev.color ? TANK_PALETTES[ev.color].body : '#242830';
       if (ev.type === 'shot') {
-        for (let i = 0; i < 5; i += 1) {
-          const ang = (ev.angle ?? 0) + (Math.random() - 0.5) * 0.8;
-          const spd = 45 + Math.random() * 85;
-          pushParticle({
-            x: ev.x,
-            y: ev.y,
-            vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd,
-            life: 0.2 + Math.random() * 0.1,
-            maxLife: 0.3,
-            size: 2.4 + Math.random() * 2.2,
-            color: i < 3 ? '#F59E0B' : '#6B7280',
-            shape: 'circle',
-            rot: 0,
-            vRot: 0,
-          });
-        }
+        spawnMuzzleFlashVfx(ev, pushParticle);
       } else if (ev.type === 'bounce') {
-        for (let i = 0; i < 4; i += 1) {
-          const ang = Math.random() * Math.PI * 2;
-          const spd = 35 + Math.random() * 70;
-          pushParticle({
-            x: ev.x,
-            y: ev.y,
-            vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd,
-            life: 0.16 + Math.random() * 0.08,
-            maxLife: 0.24,
-            size: 1.8 + Math.random() * 1.4,
-            color: '#F59E0B',
-            shape: 'circle',
-            rot: 0,
-            vRot: 0,
-          });
-        }
+        spawnBounceVfx(ev, pushParticle);
       } else if (ev.type === 'explosion') {
-        shakeRef.current = Math.min(14, shakeRef.current + 9);
-        hitstopRef.current = 0.04;
+        shakeRef.current = Math.min(16, shakeRef.current + 10.5);
+        hitstopRef.current = 0.045;
         const killSkin = ev.killerSkinId ?? ev.skinId ?? 'classic';
         const kCfg = getSkinKillConfig(killSkin);
 
-        pushParticle({
-          x: ev.x,
-          y: ev.y,
-          vx: 0,
-          vy: 0,
-          life: 0.44,
-          maxLife: 0.44,
-          size: 11,
-          color: kCfg.ringColor,
-          shape: 'ring',
-          rot: 0,
-          vRot: 0,
-        });
-        pushParticle({
-          x: ev.x,
-          y: ev.y,
-          vx: 0,
-          vy: 0,
-          life: 0.34,
-          maxLife: 0.34,
-          size: 6,
-          color: kCfg.colors[0] ?? palColor,
-          shape: 'ring',
-          rot: 0,
-          vRot: 0,
-        });
-
-        for (let i = 0; i < kCfg.count; i += 1) {
-          const ang = (i / kCfg.count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-          const spd = (0.35 + Math.random() * 0.78) * kCfg.speed;
-          const isDebris = i < 6;
-          pushParticle({
-            x: ev.x,
-            y: ev.y,
-            vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd,
-            life: 0.45 + Math.random() * 0.42,
-            maxLife: 0.87,
-            size: isDebris ? 3.8 + Math.random() * 4 : 3.2 + Math.random() * 4.5,
-            color: isDebris
-              ? kCfg.debrisColor
-              : kCfg.colors[i % kCfg.colors.length],
-            shape: isDebris ? 'rect' : kCfg.shape,
-            rot: Math.random() * Math.PI,
-            vRot: (Math.random() - 0.5) * 12,
-          });
-        }
+        spawnExplosionVfx(
+          ev,
+          palColor,
+          kCfg,
+          pushParticle,
+          burningSitesRef.current,
+          floorCacheRef.current?.getContext('2d')
+        );
 
         if (kCfg.label) {
           calloutsRef.current.push({
@@ -993,6 +920,7 @@ export function TankCanvas({
           life: 0.4,
           maxLife: 0.4,
         });
+        spawnLaserScorchVfx(ev.segments, pushParticle);
       } else if (ev.type === 'pickup' && ev.powerUp) {
         const meta = POWERUP_LABELS[ev.powerUp];
         calloutsRef.current.push({
@@ -1020,6 +948,7 @@ export function TankCanvas({
             shape: 'star',
             rot: Math.random() * Math.PI,
             vRot: 6,
+            layer: 'over',
           });
         }
         if (ev.message) {
@@ -1033,24 +962,8 @@ export function TankCanvas({
           });
         }
       } else if (ev.type === 'shield_break') {
-        shakeRef.current = Math.min(10, shakeRef.current + 5);
-        for (let i = 0; i < 10; i += 1) {
-          const ang = (i / 10) * Math.PI * 2;
-          const spd = 75 + Math.random() * 65;
-          pushParticle({
-            x: ev.x,
-            y: ev.y,
-            vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd,
-            life: 0.32,
-            maxLife: 0.32,
-            size: 3,
-            color: '#10B981',
-            shape: 'circle',
-            rot: 0,
-            vRot: 0,
-          });
-        }
+        shakeRef.current = Math.min(11, shakeRef.current + 6);
+        spawnShieldHitVfx(ev, pushParticle);
       }
     };
 
@@ -1166,6 +1079,8 @@ export function TankCanvas({
         skinTrailTimerRef.current = {};
         terrainTrailTimerRef.current = {};
         stuckAlertedRef.current = {};
+        burningSitesRef.current = [];
+        particlesRef.current = [];
         cameraPosRef.current = null;
         rebuildStaticCaches(renderWorld);
         if (currMode !== 'attract' && activeThemeStyle.banner) {
@@ -1463,6 +1378,10 @@ export function TankCanvas({
         }
       }
 
+      if (!isPaused) {
+        updateAndEmitBurningSites(burningSitesRef.current, dt, pushParticle);
+      }
+
       for (let i = particlesRef.current.length - 1; i >= 0; i -= 1) {
         const p = particlesRef.current[i];
         p.life -= dt;
@@ -1470,10 +1389,20 @@ export function TankCanvas({
           particlesRef.current.splice(i, 1);
           continue;
         }
+        const dragPow = Math.pow(p.drag ?? 0.94, dt * 60);
+        if (p.buoyancy) {
+          p.vy -= p.buoyancy * dt;
+        }
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        p.vx *= 0.94;
-        p.vy *= 0.94;
+        if (p.swirl) {
+          p.x += Math.sin(timeSec * 3.8 + (p.seed ?? 0)) * p.swirl * dt;
+        }
+        p.vx *= dragPow;
+        p.vy *= dragPow;
+        if (p.grow) {
+          p.size += p.grow * dt;
+        }
         p.rot += p.vRot * dt;
       }
 
@@ -1601,6 +1530,10 @@ export function TankCanvas({
 
       if (floorCacheRef.current) {
         ctx.drawImage(floorCacheRef.current, 0, 0);
+      }
+
+      if (burningSitesRef.current.length > 0) {
+        renderBurningCraterGlow(ctx, burningSitesRef.current, timeSec);
       }
 
       // Live shimmering ripple animation over flooded water patches and boost pads
@@ -1867,53 +1800,11 @@ export function TankCanvas({
         drawThemedBullet(ctx, b, ownerSkin, timeSec);
       }
 
+      // Pass 1: under-tank floor/driving trail particles
       for (let i = 0; i < particlesRef.current.length; i += 1) {
         const p = particlesRef.current[i];
-        const alpha = clamp01(p.life / p.maxLife);
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.translate(p.x, p.y);
-        if (p.shape === 'ring') {
-          ctx.strokeStyle = p.color;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(0, 0, p.size + (1 - alpha) * 18, 0, Math.PI * 2);
-          ctx.stroke();
-        } else if (p.shape === 'rect') {
-          ctx.rotate(p.rot);
-          ctx.fillStyle = p.color;
-          ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size);
-        } else if (p.shape === 'snow') {
-          ctx.rotate(p.rot);
-          ctx.strokeStyle = p.color;
-          ctx.lineWidth = 1.3;
-          ctx.beginPath();
-          ctx.moveTo(-p.size, 0);
-          ctx.lineTo(p.size, 0);
-          ctx.moveTo(0, -p.size);
-          ctx.lineTo(0, p.size);
-          ctx.stroke();
-        } else if (p.shape === 'star') {
-          ctx.rotate(p.rot);
-          ctx.fillStyle = p.color;
-          ctx.fillRect(-p.size, -1, p.size * 2, 2);
-          ctx.fillRect(-1, -p.size, 2, p.size * 2);
-        } else if (p.shape === 'bolt') {
-          ctx.rotate(p.rot);
-          ctx.strokeStyle = p.color;
-          ctx.lineWidth = 1.8;
-          ctx.beginPath();
-          ctx.moveTo(-p.size, -1);
-          ctx.lineTo(0, 1.5);
-          ctx.lineTo(p.size, -1);
-          ctx.stroke();
-        } else {
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          ctx.arc(0, 0, p.size, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
+        if (p.layer === 'over') continue;
+        renderParticle(ctx, p, timeSec);
       }
 
       for (let i = 0; i < renderWorld.tanks.length; i += 1) {
@@ -2177,6 +2068,20 @@ export function TankCanvas({
           }
           ctx.restore();
         }
+      }
+
+      // Pass 2: smoke, shockwaves, debris & kill flair over tanks and bushes
+      for (let i = 0; i < particlesRef.current.length; i += 1) {
+        const p = particlesRef.current[i];
+        if (p.layer !== 'over' || p.shape === 'fire' || p.shape === 'spark') continue;
+        renderParticle(ctx, p, timeSec);
+      }
+
+      // Pass 3: glowing additive fireballs & hot spark streaks shining through smoke
+      for (let i = 0; i < particlesRef.current.length; i += 1) {
+        const p = particlesRef.current[i];
+        if (p.layer !== 'over' || (p.shape !== 'fire' && p.shape !== 'spark')) continue;
+        renderParticle(ctx, p, timeSec);
       }
 
       for (let i = 0; i < calloutsRef.current.length; i += 1) {
