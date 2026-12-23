@@ -22,7 +22,7 @@ export default defineConfig(() => {
             'Game đấu xe tăng mê cung Mr Thank hỗ trợ chơi offline, LAN Wi-Fi/Hotspot và đấu LAN P2P.',
           theme_color: '#F4F1EA',
           background_color: '#F4F1EA',
-          display: 'standalone',
+          display: 'fullscreen',
           start_url: '/',
           scope: '/',
           icons: [

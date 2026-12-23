@@ -548,11 +548,20 @@ export const THRONE_DAIS_W = 112;
 export const THRONE_DAIS_H = 96;
 
 function rollMazeTheme(): MazeThemeId {
-  // 85% classic, 3.0% for each of the 5 special biomes (15% total)
+  // 85% classic, 0.1% exact ultra-rare "the_night", 14.9% split equally across the other 7 special biomes
   const r = Math.random();
   if (r < 0.85) return 'classic';
-  const idx = Math.floor(((r - 0.85) / 0.15) * 5);
-  const specials: MazeThemeId[] = ['desert', 'swamp', 'ice', 'factory', 'cyberpunk'];
+  if (r >= 0.999) return 'the_night';
+  const specials: MazeThemeId[] = [
+    'desert',
+    'swamp',
+    'ice',
+    'factory',
+    'cyberpunk',
+    'volcano',
+    'canyon',
+  ];
+  const idx = Math.floor(((r - 0.85) / 0.149) * specials.length);
   return specials[Math.min(specials.length - 1, Math.max(0, idx))];
 }
 
@@ -569,13 +578,14 @@ export interface OrganicPoint {
 export function getOrganicZonePoints(zone: TerrainZone, segments = 22): OrganicPoint[] {
   const zr = zone.radius ?? Math.min(zone.w, zone.h) * 0.5;
   const isSand = zone.kind === 'sand';
-  const seed = hashZoneSeed(zone.x, zone.y, isSand ? 1 : 2);
+  const isLava = zone.kind === 'lava';
+  const seed = hashZoneSeed(zone.x, zone.y, isSand ? 1 : isLava ? 3 : 2);
   const rot = seed * Math.PI * 2;
   const cosR = Math.cos(rot);
   const sinR = Math.sin(rot);
 
-  const scaleX = isSand ? 1.42 : 1.18;
-  const scaleY = isSand ? 0.66 : 0.86;
+  const scaleX = isSand ? 1.42 : isLava ? 1.24 : 1.18;
+  const scaleY = isSand ? 0.66 : isLava ? 0.84 : 0.86;
 
   const p1 = hashZoneSeed(zone.x, zone.y, 11) * Math.PI * 2;
   const p2 = hashZoneSeed(zone.x, zone.y, 17) * Math.PI * 2;
@@ -589,10 +599,15 @@ export function getOrganicZonePoints(zone: TerrainZone, segments = 22): OrganicP
         0.18 * Math.sin(a * 2 + p1) +
         0.14 * Math.sin(a * 3 + p2) +
         0.09 * Math.cos(a * 5 + p3)
-      : 1 +
-        0.16 * Math.sin(a * 3 + p1) +
-        0.13 * Math.cos(a * 4 + p2) +
-        0.08 * Math.sin(a * 6 + p3);
+      : isLava
+        ? 1 +
+          0.2 * Math.sin(a * 3 + p1) +
+          0.14 * Math.sin(a * 5 + p2) +
+          0.08 * Math.cos(a * 7 + p3)
+        : 1 +
+          0.16 * Math.sin(a * 3 + p1) +
+          0.13 * Math.cos(a * 4 + p2) +
+          0.08 * Math.sin(a * 6 + p3);
     const lx = Math.cos(a) * zr * scaleX * wobble;
     const ly = Math.sin(a) * zr * scaleY * wobble;
     pts.push({
@@ -626,7 +641,7 @@ function generateTerrainZones(
 ): TerrainZone[] {
   const zones: TerrainZone[] = [];
   const cs = maze.cellSize;
-  const isOrganic = kind === 'sand' || kind === 'water';
+  const isOrganic = kind === 'sand' || kind === 'water' || kind === 'lava';
 
   // Stratified sector grid placement for desert quicksand so drifts spread evenly across the whole map
   if (kind === 'sand') {
@@ -714,6 +729,13 @@ function generateTerrainZones(
     );
     if (overlaps) continue;
 
+    const windAngle =
+      kind === 'wind'
+        ? [0, Math.PI, Math.PI * 0.25, -Math.PI * 0.25, Math.PI * 0.75, -Math.PI * 0.75][
+            zones.length % 6
+          ]
+        : undefined;
+
     zones.push({
       kind,
       x: Number(cx.toFixed(1)),
@@ -721,6 +743,7 @@ function generateTerrainZones(
       w: radius * 2,
       h: radius * 2,
       radius,
+      ...(windAngle !== undefined ? { flowAngle: Number(windAngle.toFixed(3)) } : {}),
     });
   }
   return zones;
@@ -816,14 +839,32 @@ function applyMazeTheme(maze: MazeData, theme: MazeThemeId): MazeData {
     return maze;
   }
 
-  // Swamp: turn ~58% of interior maze walls into passable tree/bush cover + add flooded water patches
+  if (theme === 'volcano') {
+    maze.zones = generateTerrainZones(maze, 'lava', maze.cols >= 12 ? 7 : 5, 34, 52, polyEdges);
+    return maze;
+  }
+
+  if (theme === 'canyon') {
+    maze.zones = generateTerrainZones(maze, 'wind', maze.cols >= 12 ? 6 : 4, 48, 66, polyEdges);
+    return maze;
+  }
+
+  if (theme === 'the_night') {
+    // Monumental dark obsidian bone labyrinth: crisp solid walls, no bright clutter
+    maze.bushes = undefined;
+    maze.zones = [];
+    return maze;
+  }
+
+  // Swamp: turn interior maze walls into passable foliage cover + murky water pools
   const bushes: WallRect[] = [];
   const half = maze.wallThickness / 2;
   const cs = maze.cellSize;
+  const coverChance = 0.58;
 
   for (let r = 1; r < maze.rows; r += 1) {
     for (let c = 0; c < maze.cols; c += 1) {
-      if (maze.hWalls[r][c] && Math.random() < 0.58) {
+      if (maze.hWalls[r][c] && Math.random() < coverChance) {
         maze.hWalls[r][c] = false;
         bushes.push({
           x: Math.max(0, c * cs - half),
@@ -836,7 +877,7 @@ function applyMazeTheme(maze: MazeData, theme: MazeThemeId): MazeData {
   }
   for (let r = 0; r < maze.rows; r += 1) {
     for (let c = 1; c < maze.cols; c += 1) {
-      if (maze.vWalls[r][c] && Math.random() < 0.58) {
+      if (maze.vWalls[r][c] && Math.random() < coverChance) {
         maze.vWalls[r][c] = false;
         bushes.push({
           x: Math.max(0, c * cs - half),
@@ -857,7 +898,14 @@ function applyMazeTheme(maze: MazeData, theme: MazeThemeId): MazeData {
     maze.vWalls
   );
   maze.bushes = bushes;
-  maze.zones = generateTerrainZones(maze, 'water', maze.cols >= 12 ? 6 : 4, 38, 56, polyEdges);
+  maze.zones = generateTerrainZones(
+    maze,
+    'water',
+    maze.cols >= 12 ? 6 : 4,
+    38,
+    56,
+    polyEdges
+  );
   return maze;
 }
 
@@ -878,7 +926,10 @@ function buildArenaMaze(
   if (mode === 'classic' && playerCount > 4) {
     return applyMazeTheme(generatePolygonMaze(playerCount), theme);
   }
-  const { cols, rows } = getMazeDimensions(config.mazeScale, playerCount, mode);
+  const baseDims = getMazeDimensions(config.mazeScale, playerCount, mode);
+  // Make "the_night" feel truly colossal & monumental
+  const cols = theme === 'the_night' ? Math.max(baseDims.cols, 12) : baseDims.cols;
+  const rows = theme === 'the_night' ? Math.max(baseDims.rows, 8) : baseDims.rows;
   const maze = generateMaze(cols, rows, {
     clearCenterRadius: mode === 'control' ? 76 : undefined,
     ctfClear: mode === 'ctf',
@@ -2696,6 +2747,28 @@ function stepBulletsOnly(
       }
     }
 
+    // Regional projectile interactions: Volcano lava superheats bullets; Canyon wind accelerates bullets along gale
+    if (world.maze.theme === 'volcano' && !b.superheated) {
+      const bz = findTerrainZoneAt(world.maze, b.x, b.y);
+      if (bz?.kind === 'lava') {
+        b.superheated = true;
+        b.vx *= 1.3;
+        b.vy *= 1.3;
+      }
+    } else if (world.maze.theme === 'canyon') {
+      const bz = findTerrainZoneAt(world.maze, b.x, b.y);
+      if (bz?.kind === 'wind' && bz.flowAngle !== undefined) {
+        b.vx += Math.cos(bz.flowAngle) * 180 * dt;
+        b.vy += Math.sin(bz.flowAngle) * 180 * dt;
+        const maxSpd = BULLET_SPEED * 1.48;
+        const curSpd = Math.hypot(b.vx, b.vy);
+        if (curSpd > maxSpd) {
+          b.vx = (b.vx / curSpd) * maxSpd;
+          b.vy = (b.vy / curSpd) * maxSpd;
+        }
+      }
+    }
+
     let remainingDt = dt;
     let bulletRemoved = false;
 
@@ -2759,7 +2832,7 @@ function findTerrainZoneAt(maze: MazeData, x: number, y: number): TerrainZone | 
   if (!zones || zones.length === 0) return null;
   for (let i = 0; i < zones.length; i += 1) {
     const z = zones[i];
-    if (z.kind === 'sand' || z.kind === 'water') {
+    if (z.kind === 'sand' || z.kind === 'water' || z.kind === 'lava') {
       const zr = z.radius ?? Math.min(z.w, z.h) * 0.5;
       const lx = x - z.x;
       const ly = y - z.y;
@@ -2829,13 +2902,15 @@ export function stepTankMovement(
   const zoneSpeedMult =
     zone === 'sand'
       ? sandSpeedMult
-      : zone === 'water'
-        ? 0.8
-        : onIce
-          ? 1.18
-          : zone === 'boost'
-            ? 1.48
-            : 1;
+      : zone === 'lava'
+        ? 0.72
+        : zone === 'water'
+          ? 0.8
+          : onIce
+            ? 1.18
+            : zone === 'boost'
+              ? 1.48
+              : 1;
   const sandTurnMult = zone === 'sand' ? Math.max(0.36, 0.86 - sandSink * 0.5) : onIce ? 1.16 : 1;
   const speedMult = (boostActive ? 1.52 : 1) * zoneSpeedMult;
   const turnMult = (boostActive ? 1.28 : 1) * sandTurnMult;
@@ -2879,6 +2954,13 @@ export function stepTankMovement(
       targetVx += pullDirX * pullSpeed;
       targetVy += pullDirY * pullSpeed;
     }
+  }
+
+  // Canyon wind corridors push tanks smoothly along gale flow direction
+  if (zone === 'wind' && activeZone && activeZone.flowAngle !== undefined) {
+    const push = boostActive ? 68 : 108;
+    targetVx += Math.cos(activeZone.flowAngle) * push;
+    targetVy += Math.sin(activeZone.flowAngle) * push;
   }
 
   if (onIce) {

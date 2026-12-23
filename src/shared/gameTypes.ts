@@ -406,19 +406,25 @@ export type MazeThemeId =
   | 'ice'
   | 'factory'
   | 'cyberpunk'
+  | 'volcano'
+  | 'the_night'
+  | 'canyon'
   | 'throne'
   | 'tribute';
 export type MazeThemeSelection = 'random' | MazeThemeId;
-export type TerrainZoneKind = 'sand' | 'water' | 'ice' | 'boost';
+export type TerrainZoneKind = 'sand' | 'water' | 'ice' | 'boost' | 'lava' | 'wind';
 
 export const MAZE_THEME_OPTIONS: Array<{ id: MazeThemeSelection; label: string }> = [
   { id: 'random', label: 'Ngẫu nhiên (15% hiếm)' },
   { id: 'classic', label: 'Cơ bản' },
-  { id: 'cyberpunk', label: 'Cyberpunk' },
+  { id: 'volcano', label: 'Núi lửa' },
+  { id: 'the_night', label: 'The Night (0.1%)' },
+  { id: 'canyon', label: 'Hẻm núi gió' },
   { id: 'desert', label: 'Sa mạc' },
   { id: 'swamp', label: 'Đầm lầy' },
   { id: 'ice', label: 'Băng tuyết' },
   { id: 'factory', label: 'Trạm năng lượng' },
+  { id: 'cyberpunk', label: 'Cyberpunk' },
   { id: 'throne', label: 'Ngai vàng (CÂN HẾT)' },
 ];
 
@@ -429,6 +435,7 @@ export interface TerrainZone {
   w: number;
   h: number;
   radius?: number;
+  flowAngle?: number;
 }
 
 export interface MazeData {
@@ -495,6 +502,7 @@ export interface BulletState {
   bounces: number;
   selfGrace: number;
   targetId?: string | null;
+  superheated?: boolean;
 }
 
 export interface PowerUpItem {

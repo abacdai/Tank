@@ -128,15 +128,15 @@ const MAZE_THEME_STYLE: Record<
     floor: '#F2E0B6',
     grid: '#E5CFA0',
     wall: '#8B5A2B',
-    banner: 'Sa mạc · Vùng cát làm chậm',
+    banner: 'Sa mạc · Cát lún hút xe & bão cát',
     accent: '#B45309',
   },
   swamp: {
-    backdrop: '#C6D1B4',
-    floor: '#DAE3C9',
-    grid: '#C2CFA9',
+    backdrop: '#B7C4A4',
+    floor: '#CED9BC',
+    grid: '#B3C29B',
     wall: '#344731',
-    banner: 'Đầm lầy · Cây xuyên qua & nước ngập',
+    banner: 'Đầm lầy · Bụi cây ẩn nấp & sương nước',
     accent: '#15803D',
   },
   ice: {
@@ -144,15 +144,15 @@ const MAZE_THEME_STYLE: Record<
     floor: '#D8EEFB',
     grid: 'rgba(125, 211, 252, 0.38)',
     wall: '#2D6C94',
-    banner: 'Băng tuyết · Toàn bản đồ trơn trượt',
+    banner: 'Băng tuyết · Toàn bản đồ trơn trượt & tuyết rơi',
     accent: '#0284C7',
   },
   factory: {
-    backdrop: '#D2D8DE',
-    floor: '#E5E9EE',
-    grid: '#CBD3DC',
+    backdrop: '#CBD2DA',
+    floor: '#E1E6EC',
+    grid: '#C5CDD7',
     wall: '#2C3540',
-    banner: 'Trạm năng lượng · Thảm tăng tốc',
+    banner: 'Trạm năng lượng · Đạn x2 & thảm tăng tốc',
     accent: '#0891B2',
   },
   cyberpunk: {
@@ -160,8 +160,32 @@ const MAZE_THEME_STYLE: Record<
     floor: '#12182B',
     grid: 'rgba(34, 211, 238, 0.14)',
     wall: '#0F172A',
-    banner: 'Cyberpunk · Thành phố tương lai & mini box',
+    banner: 'Cyberpunk · Hộp mini độc quyền & mưa neon',
     accent: '#22D3EE',
+  },
+  volcano: {
+    backdrop: '#21100C',
+    floor: '#331B16',
+    grid: 'rgba(249, 115, 22, 0.12)',
+    wall: '#1C1110',
+    banner: 'Núi lửa · Dung nham làm chậm & nung nóng đạn',
+    accent: '#F97316',
+  },
+  the_night: {
+    backdrop: '#020306',
+    floor: '#10131C',
+    grid: 'rgba(148, 163, 184, 0.08)',
+    wall: '#07080D',
+    banner: 'THE NIGHT · Hắc diện thạch (0.1% hiếm)',
+    accent: '#E2E8F0',
+  },
+  canyon: {
+    backdrop: '#C46A42',
+    floor: '#E79A6D',
+    grid: 'rgba(124, 45, 18, 0.13)',
+    wall: '#7C2D12',
+    banner: 'Hẻm núi gió · Luồng gió đẩy xe & tăng tốc đạn',
+    accent: '#C2410C',
   },
   throne: {
     backdrop: '#2C1810',
@@ -212,9 +236,10 @@ export function TankCanvas({
   const lastHudSignatureRef = useRef<string>('');
   const cameraPosRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Offscreen caches for static floor+treads and maze walls
+  // Offscreen caches for static floor+treads, maze walls, and dark-map vision mask
   const floorCacheRef = useRef<HTMLCanvasElement | null>(null);
   const wallsCacheRef = useRef<HTMLCanvasElement | null>(null);
+  const fogCacheRef = useRef<HTMLCanvasElement | null>(null);
   const cachedMazeKeyRef = useRef<string>('');
 
   const propsRef = useRef({
@@ -292,17 +317,250 @@ export function TankCanvas({
         }
         fCtx.stroke();
 
-        // Subtle desert sand ripples across background
+        // Subtle desert sand ripples, warm sunlit sheen & scattered cacti / ruin stones
         if (theme === 'desert') {
-          fCtx.strokeStyle = 'rgba(180, 128, 60, 0.14)';
+          const sunGrad = fCtx.createLinearGradient(0, 0, width, height);
+          sunGrad.addColorStop(0, 'rgba(255, 241, 198, 0.34)');
+          sunGrad.addColorStop(0.55, 'rgba(245, 208, 130, 0.06)');
+          sunGrad.addColorStop(1, 'rgba(180, 108, 42, 0.14)');
+          fCtx.fillStyle = sunGrad;
+          fCtx.fillRect(0, 0, width, height);
+
+          fCtx.strokeStyle = 'rgba(180, 128, 60, 0.16)';
           fCtx.lineWidth = 2;
-          for (let y = 30; y < height; y += 76) {
+          for (let y = 30; y < height; y += 72) {
             fCtx.beginPath();
             fCtx.moveTo(0, y);
             for (let x = 0; x <= width; x += 60) {
               fCtx.quadraticCurveTo(x + 30, y + (x % 120 === 0 ? -7 : 7), x + 60, y);
             }
             fCtx.stroke();
+          }
+
+          // Decorative tiny desert cacti & sun-bleached sandstone flagstones
+          for (let k = 0; k < 12; k += 1) {
+            const dx = ((k * 173 + 52) % Math.max(120, width - 90)) + 45;
+            const dy = ((k * 127 + 44) % Math.max(120, height - 90)) + 45;
+            if (k % 3 === 0) {
+              fCtx.fillStyle = 'rgba(166, 118, 64, 0.25)';
+              fCtx.fillRect(dx - 8, dy - 6, 16, 12);
+              fCtx.fillStyle = 'rgba(229, 190, 134, 0.38)';
+              fCtx.fillRect(dx - 7, dy - 5, 14, 3);
+            } else {
+              fCtx.fillStyle = 'rgba(77, 124, 15, 0.34)';
+              fCtx.beginPath();
+              fCtx.arc(dx, dy, 4.2, 0, Math.PI * 2);
+              fCtx.fill();
+              fCtx.fillStyle = 'rgba(101, 163, 13, 0.45)';
+              fCtx.beginPath();
+              fCtx.arc(dx - 1, dy - 1, 2.1, 0, Math.PI * 2);
+              fCtx.fill();
+            }
+          }
+        } else if (theme === 'swamp') {
+          // Moody bayou mossy earth patches & dark damp stains
+          const bayouGrad = fCtx.createRadialGradient(width * 0.5, height * 0.5, 60, width * 0.5, height * 0.5, Math.max(width, height) * 0.65);
+          bayouGrad.addColorStop(0, 'rgba(187, 214, 156, 0.14)');
+          bayouGrad.addColorStop(1, 'rgba(42, 62, 34, 0.22)');
+          fCtx.fillStyle = bayouGrad;
+          fCtx.fillRect(0, 0, width, height);
+
+          for (let k = 0; k < 14; k += 1) {
+            const mx = ((k * 163 + 41) % Math.max(120, width - 80)) + 40;
+            const my = ((k * 131 + 37) % Math.max(120, height - 80)) + 40;
+            fCtx.fillStyle = 'rgba(74, 102, 54, 0.14)';
+            fCtx.beginPath();
+            fCtx.ellipse(mx, my, 24 + (k % 3) * 10, 14 + (k % 2) * 8, k * 0.6, 0, Math.PI * 2);
+            fCtx.fill();
+          }
+        } else if (theme === 'factory') {
+          // Riveted steel floor plates + yellow/black painted industrial hazard lanes
+          fCtx.strokeStyle = 'rgba(71, 85, 105, 0.16)';
+          fCtx.lineWidth = 1.4;
+          for (let gx = 0; gx < width; gx += cellSize * 2) {
+            for (let gy = 0; gy < height; gy += cellSize * 2) {
+              fCtx.strokeRect(gx + 3, gy + 3, cellSize * 2 - 6, cellSize * 2 - 6);
+              fCtx.fillStyle = 'rgba(100, 116, 139, 0.28)';
+              fCtx.fillRect(gx + 6, gy + 6, 3, 3);
+              fCtx.fillRect(gx + cellSize * 2 - 9, gy + 6, 3, 3);
+              fCtx.fillRect(gx + 6, gy + cellSize * 2 - 9, 3, 3);
+              fCtx.fillRect(gx + cellSize * 2 - 9, gy + cellSize * 2 - 9, 3, 3);
+            }
+          }
+          // Subtle central industrial walkway stripe
+          fCtx.fillStyle = 'rgba(234, 179, 8, 0.16)';
+          fCtx.fillRect(0, height * 0.5 - 12, width, 4);
+          fCtx.fillRect(0, height * 0.5 + 8, width, 4);
+          // Power conduit floor tracks
+          fCtx.strokeStyle = 'rgba(8, 145, 178, 0.22)';
+          fCtx.lineWidth = 2.5;
+          for (let gy = cellSize; gy < height; gy += cellSize * 2) {
+            fCtx.beginPath();
+            fCtx.moveTo(0, gy);
+            fCtx.lineTo(width, gy);
+            fCtx.stroke();
+          }
+        } else if (theme === 'volcano') {
+          // Dark charred obsidian ground with glowing molten magma fissure veins
+          const lavaAmbient = fCtx.createRadialGradient(
+            width * 0.5,
+            height * 0.5,
+            40,
+            width * 0.5,
+            height * 0.5,
+            Math.max(width, height) * 0.65
+          );
+          lavaAmbient.addColorStop(0, 'rgba(234, 88, 12, 0.18)');
+          lavaAmbient.addColorStop(0.55, 'rgba(124, 45, 18, 0.12)');
+          lavaAmbient.addColorStop(1, 'rgba(15, 7, 5, 0.45)');
+          fCtx.fillStyle = lavaAmbient;
+          fCtx.fillRect(0, 0, width, height);
+
+          // Basalt ash cracks with glowing ember veins
+          fCtx.lineCap = 'round';
+          for (let k = 0; k < 14; k += 1) {
+            const sx = ((k * 181 + 38) % Math.max(120, width - 80)) + 40;
+            const sy = ((k * 149 + 46) % Math.max(120, height - 80)) + 40;
+            const ang = (k * 1.13) % (Math.PI * 2);
+            const mx = sx + Math.cos(ang) * 26;
+            const my = sy + Math.sin(ang) * 26;
+            const ex = mx + Math.cos(ang + 0.55) * 22;
+            const ey = my + Math.sin(ang + 0.55) * 22;
+
+            fCtx.strokeStyle = 'rgba(234, 88, 12, 0.28)';
+            fCtx.lineWidth = 4;
+            fCtx.beginPath();
+            fCtx.moveTo(sx, sy);
+            fCtx.lineTo(mx, my);
+            fCtx.lineTo(ex, ey);
+            fCtx.stroke();
+
+            fCtx.strokeStyle = 'rgba(253, 186, 116, 0.48)';
+            fCtx.lineWidth = 1.2;
+            fCtx.stroke();
+          }
+        } else if (theme === 'the_night') {
+          // Monumental cut obsidian stone floor with glassy sheen, ancient sigils & scattered bone splinters
+          const obsGrad = fCtx.createRadialGradient(
+            width * 0.5,
+            height * 0.5,
+            Math.min(width, height) * 0.12,
+            width * 0.5,
+            height * 0.5,
+            Math.max(width, height) * 0.72
+          );
+          obsGrad.addColorStop(0, '#191E2D');
+          obsGrad.addColorStop(0.55, '#10131C');
+          obsGrad.addColorStop(1, '#080A10');
+          fCtx.fillStyle = obsGrad;
+          fCtx.fillRect(0, 0, width, height);
+
+          // Glossy cut obsidian flagstones with faint silver-slate bevels
+          for (let gx = 0; gx < width; gx += cellSize) {
+            for (let gy = 0; gy < height; gy += cellSize) {
+              const tileHash = Math.abs(Math.sin((gx + 13) * 12.9898 + (gy + 7) * 78.233));
+              fCtx.fillStyle =
+                tileHash > 0.58
+                  ? 'rgba(30, 36, 54, 0.34)'
+                  : tileHash < 0.25
+                    ? 'rgba(6, 8, 14, 0.42)'
+                    : 'rgba(19, 23, 36, 0.26)';
+              fCtx.fillRect(gx + 2, gy + 2, cellSize - 4, cellSize - 4);
+              // Subtle specular glassy diagonal corner sheen
+              fCtx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+              fCtx.lineWidth = 1;
+              fCtx.beginPath();
+              fCtx.moveTo(gx + 4, gy + 14);
+              fCtx.lineTo(gx + 14, gy + 4);
+              fCtx.stroke();
+            }
+          }
+
+          // Faint etched cathedral stone rings at wide intervals
+          fCtx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+          fCtx.lineWidth = 1.4;
+          for (let gx = cellSize * 2; gx < width; gx += cellSize * 3) {
+            for (let gy = cellSize * 2; gy < height; gy += cellSize * 3) {
+              fCtx.beginPath();
+              fCtx.arc(gx, gy, 24, 0, Math.PI * 2);
+              fCtx.stroke();
+              fCtx.beginPath();
+              fCtx.arc(gx, gy, 16, 0, Math.PI * 2);
+              fCtx.stroke();
+            }
+          }
+
+          // Pale silver-violet obsidian fracture veins
+          fCtx.strokeStyle = 'rgba(165, 180, 252, 0.13)';
+          fCtx.lineWidth = 1.1;
+          for (let k = 0; k < 22; k += 1) {
+            const fx = ((k * 173 + 41) % Math.max(120, width - 80)) + 40;
+            const fy = ((k * 127 + 33) % Math.max(120, height - 80)) + 40;
+            fCtx.beginPath();
+            fCtx.moveTo(fx - 26, fy - 8);
+            fCtx.lineTo(fx - 4, fy + 6);
+            fCtx.lineTo(fx + 22, fy - 5);
+            fCtx.lineTo(fx + 38, fy + 10);
+            fCtx.stroke();
+          }
+
+          // Scattered ancient pale bone splinters & tiny ribs resting on obsidian
+          fCtx.lineCap = 'round';
+          for (let k = 0; k < 28; k += 1) {
+            const bx = ((k * 197 + 29) % Math.max(100, width - 60)) + 30;
+            const by = ((k * 149 + 47) % Math.max(100, height - 60)) + 30;
+            const ang = (k * 1.17) % (Math.PI * 2);
+            fCtx.save();
+            fCtx.translate(bx, by);
+            fCtx.rotate(ang);
+            fCtx.strokeStyle = k % 3 === 0 ? 'rgba(226, 224, 214, 0.34)' : 'rgba(148, 163, 184, 0.24)';
+            fCtx.lineWidth = 2.1;
+            fCtx.beginPath();
+            fCtx.moveTo(-6, 0);
+            fCtx.lineTo(6, 0);
+            fCtx.stroke();
+            fCtx.fillStyle = 'rgba(226, 224, 214, 0.32)';
+            fCtx.beginPath();
+            fCtx.arc(-6, -1.2, 1.3, 0, Math.PI * 2);
+            fCtx.arc(-6, 1.2, 1.3, 0, Math.PI * 2);
+            fCtx.arc(6, -1.2, 1.3, 0, Math.PI * 2);
+            fCtx.arc(6, 1.2, 1.3, 0, Math.PI * 2);
+            fCtx.fill();
+            fCtx.restore();
+          }
+        } else if (theme === 'canyon') {
+          // Warm terracotta red-rock sandstone strata & topographic canyon contours
+          const gorgeGrad = fCtx.createLinearGradient(0, 0, width, height);
+          gorgeGrad.addColorStop(0, 'rgba(254, 215, 170, 0.28)');
+          gorgeGrad.addColorStop(0.5, 'rgba(234, 88, 12, 0.08)');
+          gorgeGrad.addColorStop(1, 'rgba(124, 45, 18, 0.22)');
+          fCtx.fillStyle = gorgeGrad;
+          fCtx.fillRect(0, 0, width, height);
+
+          // Stratified wavy sandstone bands across floor
+          fCtx.strokeStyle = 'rgba(124, 45, 18, 0.16)';
+          fCtx.lineWidth = 2.6;
+          for (let y = 26; y < height; y += 54) {
+            fCtx.beginPath();
+            fCtx.moveTo(0, y);
+            for (let x = 0; x <= width; x += 68) {
+              fCtx.quadraticCurveTo(x + 34, y + ((x + y) % 108 < 54 ? -10 : 10), x + 68, y);
+            }
+            fCtx.stroke();
+          }
+
+          // Dry highland scrub tufts
+          for (let k = 0; k < 14; k += 1) {
+            const sx = ((k * 179 + 36) % Math.max(120, width - 70)) + 35;
+            const sy = ((k * 113 + 52) % Math.max(120, height - 70)) + 35;
+            fCtx.fillStyle = 'rgba(120, 53, 15, 0.24)';
+            fCtx.beginPath();
+            fCtx.arc(sx, sy, 3.6, 0, Math.PI * 2);
+            fCtx.fill();
+            fCtx.fillStyle = 'rgba(161, 98, 7, 0.32)';
+            fCtx.beginPath();
+            fCtx.arc(sx + 4, sy + 2, 2.4, 0, Math.PI * 2);
+            fCtx.fill();
           }
         } else if (theme === 'ice') {
           // Full-map glossy frozen glacier surface with diagonal crystal sheen & fracture cracks
@@ -328,10 +586,10 @@ export function TankCanvas({
           }
 
           // Delicate glacial crack lines across the ice sheet
-          fCtx.strokeStyle = 'rgba(14, 116, 144, 0.16)';
-          fCtx.lineWidth = 1.4;
+          fCtx.strokeStyle = 'rgba(14, 116, 144, 0.2)';
+          fCtx.lineWidth = 1.5;
           fCtx.lineCap = 'round';
-          for (let k = 0; k < 10; k += 1) {
+          for (let k = 0; k < 12; k += 1) {
             const cx = ((k * 197 + 63) % Math.max(120, width - 80)) + 40;
             const cy = ((k * 139 + 47) % Math.max(120, height - 80)) + 40;
             fCtx.beginPath();
@@ -344,7 +602,7 @@ export function TankCanvas({
           }
         } else if (theme === 'cyberpunk') {
           // Futuristic neon boulevard accent lines & corner circuit nodes
-          fCtx.strokeStyle = 'rgba(217, 70, 239, 0.22)';
+          fCtx.strokeStyle = 'rgba(217, 70, 239, 0.24)';
           fCtx.lineWidth = 1.6;
           for (let gx = cellSize; gx < width; gx += cellSize * 2) {
             fCtx.beginPath();
@@ -352,10 +610,20 @@ export function TankCanvas({
             fCtx.lineTo(gx, height);
             fCtx.stroke();
           }
-          fCtx.fillStyle = 'rgba(34, 211, 238, 0.28)';
+          fCtx.fillStyle = 'rgba(34, 211, 238, 0.34)';
           for (let gx = cellSize; gx < width; gx += cellSize) {
             for (let gy = cellSize; gy < height; gy += cellSize) {
               fCtx.fillRect(gx - 2, gy - 2, 4, 4);
+            }
+          }
+          // Subtle holographic target circles at grid intersections
+          fCtx.strokeStyle = 'rgba(34, 211, 238, 0.14)';
+          fCtx.lineWidth = 1.2;
+          for (let gx = cellSize * 2; gx < width; gx += cellSize * 3) {
+            for (let gy = cellSize * 2; gy < height; gy += cellSize * 2) {
+              fCtx.beginPath();
+              fCtx.arc(gx, gy, 14, 0, Math.PI * 2);
+              fCtx.stroke();
             }
           }
         } else if (theme === 'throne' || theme === 'tribute') {
@@ -570,6 +838,96 @@ export function TankCanvas({
               fCtx.beginPath();
               fCtx.ellipse(dropX - dropR * 0.35, dropY - dropR * 0.22, dropR * 0.35, dropR * 0.18, -0.2, 0, Math.PI * 2);
               fCtx.fill();
+
+              // Floating lily pads & lotus blossoms on Swamp pools!
+              if (theme === 'swamp') {
+                const padX = -zr * 0.32 + seed * zr * 0.25;
+                const padY = zr * 0.12 - seed * zr * 0.18;
+                const padR = Math.max(6.5, zr * 0.2);
+                fCtx.save();
+                fCtx.translate(padX, padY);
+                fCtx.rotate(seed * Math.PI * 2);
+                fCtx.fillStyle = '#4D7C0F';
+                fCtx.beginPath();
+                fCtx.moveTo(0, 0);
+                fCtx.arc(0, 0, padR, 0.28, Math.PI * 2 - 0.28);
+                fCtx.closePath();
+                fCtx.fill();
+                fCtx.fillStyle = '#84CC16';
+                fCtx.beginPath();
+                fCtx.arc(-padR * 0.2, -padR * 0.18, padR * 0.32, 0, Math.PI * 2);
+                fCtx.fill();
+                // Lotus blossom dot
+                if (i % 2 === 0) {
+                  fCtx.fillStyle = '#F472B6';
+                  fCtx.beginPath();
+                  fCtx.arc(padR * 0.15, padR * 0.08, padR * 0.3, 0, Math.PI * 2);
+                  fCtx.fill();
+                  fCtx.fillStyle = '#FEF08A';
+                  fCtx.beginPath();
+                  fCtx.arc(padR * 0.15, padR * 0.08, padR * 0.12, 0, Math.PI * 2);
+                  fCtx.fill();
+                }
+                fCtx.restore();
+              }
+            } else if (z.kind === 'lava') {
+              const pts = getOrganicZonePoints(z, 24);
+              // Scorched volcanic rim halo
+              fCtx.save();
+              fCtx.scale(1.18, 1.18);
+              fCtx.fillStyle = 'rgba(28, 14, 10, 0.72)';
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+              fCtx.restore();
+
+              // Fiery outer glow edge
+              fCtx.save();
+              fCtx.scale(1.06, 1.06);
+              fCtx.fillStyle = 'rgba(234, 88, 12, 0.55)';
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+              fCtx.restore();
+
+              // Molten magma body
+              const lavaGrad = fCtx.createRadialGradient(-zr * 0.2, -zr * 0.15, zr * 0.1, 0, 0, zr * 1.18);
+              lavaGrad.addColorStop(0, '#FEF08A');
+              lavaGrad.addColorStop(0.28, '#FACC15');
+              lavaGrad.addColorStop(0.58, '#F97316');
+              lavaGrad.addColorStop(1, '#B91C1C');
+              fCtx.fillStyle = lavaGrad;
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.fill();
+
+              // Cooled dark basalt crust islands floating on the magma pool
+              fCtx.save();
+              traceSmoothClosedPath(fCtx, pts);
+              fCtx.clip();
+              fCtx.fillStyle = 'rgba(42, 18, 12, 0.72)';
+              fCtx.beginPath();
+              fCtx.ellipse(-zr * 0.35, zr * 0.18, zr * 0.28, zr * 0.14, 0.4, 0, Math.PI * 2);
+              fCtx.fill();
+              fCtx.beginPath();
+              fCtx.ellipse(zr * 0.36, -zr * 0.2, zr * 0.24, zr * 0.12, -0.3, 0, Math.PI * 2);
+              fCtx.fill();
+              fCtx.restore();
+            } else if (z.kind === 'wind') {
+              const flowAngle = z.flowAngle ?? 0;
+              fCtx.save();
+              fCtx.rotate(flowAngle);
+              const windGrad = fCtx.createLinearGradient(-zr, 0, zr, 0);
+              windGrad.addColorStop(0, 'rgba(255, 247, 237, 0.04)');
+              windGrad.addColorStop(0.5, 'rgba(255, 247, 237, 0.26)');
+              windGrad.addColorStop(1, 'rgba(255, 247, 237, 0.06)');
+              fCtx.fillStyle = windGrad;
+              fCtx.beginPath();
+              fCtx.ellipse(0, 0, zr * 1.15, zr * 0.85, 0, 0, Math.PI * 2);
+              fCtx.fill();
+              fCtx.strokeStyle = 'rgba(255, 237, 213, 0.38)';
+              fCtx.lineWidth = 1.6;
+              fCtx.setLineDash([8, 8]);
+              fCtx.stroke();
+              fCtx.setLineDash([]);
+              fCtx.restore();
             } else if (z.kind === 'ice') {
               const grad = fCtx.createLinearGradient(-zr, -zr, zr, zr);
               grad.addColorStop(0, 'rgba(186, 230, 253, 0.72)');
@@ -688,17 +1046,136 @@ export function TankCanvas({
             : theme === 'desert'
               ? 'rgba(94, 56, 24, 0.26)'
               : theme === 'swamp'
-                ? 'rgba(20, 36, 18, 0.3)'
-                : theme === 'cyberpunk'
-                  ? 'rgba(8, 145, 178, 0.28)'
-                  : 'rgba(28, 32, 38, 0.16)';
+                ? 'rgba(20, 36, 18, 0.34)'
+                : theme === 'the_night'
+                  ? 'rgba(148, 163, 184, 0.12)'
+                  : theme === 'volcano'
+                    ? 'rgba(234, 88, 12, 0.28)'
+                    : theme === 'canyon'
+                      ? 'rgba(92, 32, 12, 0.32)'
+                      : theme === 'cyberpunk'
+                        ? 'rgba(8, 145, 178, 0.28)'
+                        : 'rgba(28, 32, 38, 0.16)';
         wCtx.fillStyle = shadowColor;
         for (let i = 0; i < walls.length; i += 1) {
           const w = walls[i];
           wCtx.fillRect(w.x + 2, w.y + 3, w.w, w.h);
         }
 
-        if (theme === 'desert') {
+        if (theme === 'volcano') {
+          // Dark volcanic basalt rock walls veined with glowing molten orange cracks
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            const isHoriz = w.w >= w.h;
+            wCtx.fillStyle = '#1E110E';
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+            // Glowing magma core edge along inner rim
+            wCtx.fillStyle = '#EA580C';
+            if (isHoriz) {
+              wCtx.fillRect(w.x, w.y + w.h - 2, w.w, 2);
+            } else {
+              wCtx.fillRect(w.x + w.w - 2, w.y, 2, w.h);
+            }
+            // Bright molten seam cracks
+            wCtx.fillStyle = '#FDBA74';
+            const span = isHoriz ? w.w : w.h;
+            for (let p = 10; p < span - 10; p += 26) {
+              if (isHoriz) {
+                wCtx.fillRect(w.x + p, w.y + 1, 7, 1.5);
+              } else {
+                wCtx.fillRect(w.x + 1, w.y + p, 1.5, 7);
+              }
+            }
+          }
+        } else if (theme === 'the_night') {
+          // Monumental pitch-black obsidian ossuary walls encrusted with pale ivory skulls, ribs & bones
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            const isHoriz = w.w >= w.h;
+            const span = isHoriz ? w.w : w.h;
+
+            // Pitch-black obsidian masonry block
+            wCtx.fillStyle = '#07080D';
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+            // Slightly lifted dark basalt inner ridge for massive 3D stone depth
+            wCtx.fillStyle = '#141722';
+            wCtx.fillRect(w.x + 1, w.y + 1, Math.max(0, w.w - 2), Math.max(0, w.h - 2));
+            // Crisp cold moonlight bevel border so wall silhouette reads clearly in narrow vision
+            wCtx.strokeStyle = 'rgba(203, 213, 225, 0.58)';
+            wCtx.lineWidth = 1.1;
+            wCtx.strokeRect(w.x + 0.5, w.y + 0.5, Math.max(1, w.w - 1), Math.max(1, w.h - 1));
+
+            // Carved ivory bone vertebrae / rib reliefs running along wall spine
+            for (let p = 10; p < span - 10; p += 16) {
+              const bx = isHoriz ? w.x + p : w.x + w.w * 0.5;
+              const by = isHoriz ? w.y + w.h * 0.5 : w.y + p;
+              const isSkull = (Math.floor(p / 16) + i) % 3 === 0;
+              if (isSkull) {
+                // Detailed miniature pale skull embedded in the black wall
+                wCtx.fillStyle = '#E5E0D5';
+                wCtx.beginPath();
+                wCtx.arc(bx, by, 3.8, 0, Math.PI * 2);
+                wCtx.fill();
+                // Tiny lower jaw notch
+                wCtx.fillStyle = '#CFC9BC';
+                wCtx.fillRect(bx - 2, by + 2.2, 4, 2);
+                // Hollow dark eye sockets
+                wCtx.fillStyle = '#07080D';
+                wCtx.beginPath();
+                wCtx.arc(bx - 1.35, by - 0.3, 0.95, 0, Math.PI * 2);
+                wCtx.arc(bx + 1.35, by - 0.3, 0.95, 0, Math.PI * 2);
+                wCtx.fill();
+              } else {
+                // Rib bone cross-brace or crossed femur segment
+                wCtx.strokeStyle = '#D6D1C4';
+                wCtx.lineWidth = 1.7;
+                wCtx.lineCap = 'round';
+                wCtx.beginPath();
+                if (isHoriz) {
+                  wCtx.moveTo(bx - 3.5, by - 2.2);
+                  wCtx.lineTo(bx + 3.5, by + 2.2);
+                  wCtx.moveTo(bx + 3.5, by - 2.2);
+                  wCtx.lineTo(bx - 3.5, by + 2.2);
+                } else {
+                  wCtx.moveTo(bx - 2.2, by - 3.5);
+                  wCtx.lineTo(bx + 2.2, by + 3.5);
+                  wCtx.moveTo(bx - 2.2, by + 3.5);
+                  wCtx.lineTo(bx + 2.2, by - 3.5);
+                }
+                wCtx.stroke();
+              }
+            }
+          }
+        } else if (theme === 'canyon') {
+          // Layered terracotta red-rock cliff walls with sunlit cream-peach top caps
+          for (let i = 0; i < walls.length; i += 1) {
+            const w = walls[i];
+            const isHoriz = w.w >= w.h;
+            wCtx.fillStyle = '#8C3315';
+            wCtx.fillRect(w.x, w.y, w.w, w.h);
+            // Warm sunlit sandstone ledge
+            wCtx.fillStyle = '#F5B076';
+            wCtx.fillRect(w.x, w.y, isHoriz ? w.w : Math.min(2.4, w.w), isHoriz ? Math.min(2.4, w.h) : w.h);
+            // Darker lower cliff band
+            wCtx.fillStyle = '#5C1E0B';
+            wCtx.fillRect(
+              isHoriz ? w.x : w.x + Math.max(0, w.w - 2),
+              isHoriz ? w.y + Math.max(0, w.h - 2) : w.y,
+              isHoriz ? w.w : 2,
+              isHoriz ? 2 : w.h
+            );
+            // Horizontal strata notch seams
+            wCtx.fillStyle = '#B84B20';
+            const span = isHoriz ? w.w : w.h;
+            for (let p = 14; p < span - 8; p += 24) {
+              if (isHoriz) {
+                wCtx.fillRect(w.x + p, w.y + 2.4, 2, Math.max(1, w.h - 4.4));
+              } else {
+                wCtx.fillRect(w.x + 2.4, w.y + p, Math.max(1, w.w - 4.4), 2);
+              }
+            }
+          }
+        } else if (theme === 'desert') {
           // Weathered sandstone brick walls with mortar seams & sunlit rim
           for (let i = 0; i < walls.length; i += 1) {
             const w = walls[i];
@@ -1332,6 +1809,52 @@ export function TankCanvas({
                 rot: Math.random() * Math.PI,
                 vRot: 6,
               });
+            } else if (zone === 'lava') {
+              terrainTrailTimerRef.current[t.id] = 0.065;
+              pushParticle({
+                x: t.x - Math.cos(t.angle) * 10 + (Math.random() - 0.5) * 14,
+                y: t.y - Math.sin(t.angle) * 10 + (Math.random() - 0.5) * 14,
+                vx: -t.vx * 0.14 + (Math.random() - 0.5) * 30,
+                vy: -t.vy * 0.14 - 22 - Math.random() * 24,
+                life: 0.42,
+                maxLife: 0.42,
+                size: 4 + Math.random() * 2.5,
+                color: Math.random() < 0.45 ? '#FEF08A' : '#F97316',
+                shape: 'fire',
+                rot: 0,
+                vRot: 0,
+                layer: 'over',
+              });
+              pushParticle({
+                x: t.x + (Math.random() - 0.5) * 12,
+                y: t.y + (Math.random() - 0.5) * 12,
+                vx: (Math.random() - 0.5) * 18,
+                vy: -28 - Math.random() * 20,
+                life: 0.58,
+                maxLife: 0.58,
+                size: 5 + Math.random() * 3,
+                color: '#292524',
+                shape: 'smoke',
+                rot: 0,
+                vRot: 0,
+                grow: 8,
+                layer: 'over',
+              });
+            } else if (zone === 'wind') {
+              terrainTrailTimerRef.current[t.id] = 0.09;
+              pushParticle({
+                x: t.x + (Math.random() - 0.5) * 18,
+                y: t.y + (Math.random() - 0.5) * 18,
+                vx: (Math.random() - 0.5) * 20,
+                vy: (Math.random() - 0.5) * 20,
+                life: 0.28,
+                maxLife: 0.28,
+                size: 2.6,
+                color: '#FFF7ED',
+                shape: 'circle',
+                rot: 0,
+                vRot: 0,
+              });
             } else if (zone === 'boost') {
               terrainTrailTimerRef.current[t.id] = 0.06;
               pushParticle({
@@ -1559,6 +2082,46 @@ export function TankCanvas({
             );
             ctx.stroke();
             ctx.restore();
+          } else if (z.kind === 'lava') {
+            const pulse = 0.5 + 0.5 * Math.sin(timeSec * 3.1 + i * 1.4);
+            const bubblePhase = (timeSec * 0.85 + i * 0.43) % 1;
+            ctx.save();
+            ctx.translate(z.x, z.y);
+            ctx.strokeStyle = '#FEF08A';
+            ctx.lineWidth = 1.6;
+            ctx.globalAlpha = 0.35 + pulse * 0.4;
+            ctx.beginPath();
+            ctx.arc(Math.sin(i * 2.1) * zr * 0.32, Math.cos(i * 1.7) * zr * 0.22, 3 + bubblePhase * 9, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = '#F97316';
+            ctx.globalAlpha = 0.14 + pulse * 0.12;
+            ctx.beginPath();
+            ctx.arc(0, 0, zr * (0.9 + pulse * 0.22), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          } else if (z.kind === 'wind') {
+            const flow = z.flowAngle ?? 0;
+            ctx.save();
+            ctx.translate(z.x, z.y);
+            ctx.rotate(flow);
+            ctx.strokeStyle = 'rgba(255, 247, 237, 0.72)';
+            ctx.lineWidth = 2.2;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (let s = -1; s <= 1; s += 1) {
+              const p = (timeSec * 1.25 + i * 0.23 + (s + 1) * 0.33) % 1;
+              const cx = (p - 0.5) * zr * 1.85;
+              const cy = s * zr * 0.38;
+              ctx.globalAlpha = Math.sin(p * Math.PI) * 0.85;
+              ctx.beginPath();
+              ctx.moveTo(cx - 12, cy);
+              ctx.lineTo(cx + 8, cy);
+              ctx.moveTo(cx + 2, cy - 6);
+              ctx.lineTo(cx + 9, cy);
+              ctx.lineTo(cx + 2, cy + 6);
+              ctx.stroke();
+            }
+            ctx.restore();
           } else if (z.kind === 'boost') {
             const pulse = (timeSec * 1.4 + i * 0.25) % 1;
             ctx.save();
@@ -1677,7 +2240,8 @@ export function TankCanvas({
         ctx.roundRect(-15, -13, 32, 32, 6);
         ctx.fill();
 
-        ctx.fillStyle = activeTheme === 'cyberpunk' ? '#1E293B' : '#FFFFFF';
+        ctx.fillStyle =
+          activeTheme === 'cyberpunk' || activeTheme === 'the_night' ? '#1E293B' : '#FFFFFF';
         ctx.strokeStyle = meta.color;
         ctx.lineWidth = 2.4;
         ctx.beginPath();
@@ -1685,7 +2249,10 @@ export function TankCanvas({
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = activeTheme === 'cyberpunk' ? 'rgba(255, 255, 255, 0.3)' : 'rgba(28, 32, 38, 0.22)';
+        ctx.fillStyle =
+          activeTheme === 'cyberpunk' || activeTheme === 'the_night'
+            ? 'rgba(255, 255, 255, 0.35)'
+            : 'rgba(28, 32, 38, 0.22)';
         ctx.fillRect(-12.5, -12.5, 2.2, 2.2);
         ctx.fillRect(10.3, -12.5, 2.2, 2.2);
         ctx.fillRect(-12.5, 10.3, 2.2, 2.2);
@@ -1797,6 +2364,57 @@ export function TankCanvas({
           continue;
         }
         const ownerSkin = ownerSkinMap.get(b.ownerId) ?? 'classic';
+        const isDarkTheme = activeTheme === 'the_night' || activeTheme === 'cyberpunk';
+        if (b.superheated) {
+          ctx.save();
+          const ang = Math.atan2(b.vy, b.vx);
+          const gx = b.x - Math.cos(ang) * 9;
+          const gy = b.y - Math.sin(ang) * 9;
+          ctx.strokeStyle = 'rgba(249, 115, 22, 0.72)';
+          ctx.lineWidth = 7;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(b.x, b.y);
+          ctx.lineTo(gx, gy);
+          ctx.stroke();
+          ctx.fillStyle = '#FEF08A';
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, b.radius + 3.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        } else if (isDarkTheme) {
+          // Dark-map bullet visibility protection: luminous halo + crisp white-hot rim so dark bullets never vanish
+          ctx.save();
+          const bPal = TANK_PALETTES[b.color as TankColorId];
+          const glowHex =
+            activeTheme === 'cyberpunk' ? bPal?.light ?? '#67E8F9' : '#FEF3C7';
+          const spdSq = b.vx * b.vx + b.vy * b.vy;
+          if (spdSq > 16) {
+            const ang = Math.atan2(b.vy, b.vx);
+            ctx.strokeStyle =
+              activeTheme === 'cyberpunk'
+                ? 'rgba(34, 211, 238, 0.55)'
+                : 'rgba(226, 232, 240, 0.52)';
+            ctx.lineWidth = b.radius * 1.45;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(b.x, b.y);
+            ctx.lineTo(b.x - Math.cos(ang) * 10, b.y - Math.sin(ang) * 10);
+            ctx.stroke();
+          }
+          ctx.fillStyle = glowHex;
+          ctx.globalAlpha = 0.85;
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, b.radius + 2.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 1.1;
+          ctx.globalAlpha = 0.9;
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, b.radius + 3.2, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
         drawThemedBullet(ctx, b, ownerSkin, timeSec);
       }
 
@@ -1867,9 +2485,35 @@ export function TankCanvas({
           ctx.globalAlpha = 1;
         }
 
+        const isDarkTheme = activeTheme === 'the_night' || activeTheme === 'cyberpunk';
+        if (isDarkTheme) {
+          // Dark-map skin visibility protection: soft luminous underglow + crisp rim ring so dark/black skins pop clearly
+          const haloGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, TANK_RADIUS + 14);
+          haloGrad.addColorStop(
+            0,
+            activeTheme === 'the_night'
+              ? 'rgba(248, 250, 252, 0.34)'
+              : 'rgba(226, 232, 240, 0.24)'
+          );
+          haloGrad.addColorStop(0.55, `${pal.light ?? '#E2E8F0'}33`);
+          haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = haloGrad;
+          ctx.beginPath();
+          ctx.arc(0, 0, TANK_RADIUS + 14, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = pal.light ?? '#F8FAFC';
+          ctx.globalAlpha = 0.85;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, TANK_RADIUS + 3.2, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+
         if (isSelf) {
-          ctx.strokeStyle = pal.body;
-          ctx.globalAlpha = 0.25;
+          ctx.strokeStyle = isDarkTheme ? '#F8FAFC' : pal.body;
+          ctx.globalAlpha = isDarkTheme ? 0.55 : 0.25;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(0, 0, TANK_RADIUS + 7, 0, Math.PI * 2);
@@ -1993,15 +2637,15 @@ export function TankCanvas({
           const labelY = tank.onThrone ? tank.y - 46 : tank.y - 21;
           ctx.fillStyle = tank.onThrone
             ? 'rgba(120, 53, 15, 0.92)'
-            : activeTheme === 'cyberpunk'
-              ? 'rgba(15, 23, 42, 0.85)'
+            : activeTheme === 'cyberpunk' || activeTheme === 'the_night'
+              ? 'rgba(10, 14, 24, 0.9)'
               : 'rgba(247, 244, 237, 0.82)';
           const tw = ctx.measureText(label).width;
           ctx.fillRect(tank.x - tw / 2 - 5, labelY - 10, tw + 10, 14);
           ctx.fillStyle = tank.onThrone
             ? '#FEF08A'
-            : activeTheme === 'cyberpunk'
-              ? '#E2E8F0'
+            : activeTheme === 'cyberpunk' || activeTheme === 'the_night'
+              ? '#F1F5F9'
               : '#1C2026';
           ctx.fillText(label, tank.x, labelY);
           ctx.restore();
@@ -2010,6 +2654,7 @@ export function TankCanvas({
 
       // Draw CTF Flags (either at base, dropped on map, or carried by a tank)
       if (renderWorld.flags) {
+        const isDarkFlags = activeTheme === 'the_night' || activeTheme === 'cyberpunk';
         for (const flag of renderWorld.flags) {
           const teamHex = flag.team === 'red' ? '#D93829' : '#2563EB';
           const fx = flag.carrierId ? flag.x + 12 : flag.x;
@@ -2017,13 +2662,13 @@ export function TankCanvas({
           ctx.save();
           ctx.translate(fx, fy);
 
-          ctx.fillStyle = 'rgba(28, 32, 38, 0.2)';
+          ctx.fillStyle = isDarkFlags ? 'rgba(226, 232, 240, 0.18)' : 'rgba(28, 32, 38, 0.2)';
           ctx.beginPath();
           ctx.ellipse(0, 6, 7, 3, 0, 0, Math.PI * 2);
           ctx.fill();
 
           // Flagpole
-          ctx.strokeStyle = '#1C2026';
+          ctx.strokeStyle = isDarkFlags ? '#E2E8F0' : '#1C2026';
           ctx.lineWidth = 2.4;
           ctx.lineCap = 'round';
           ctx.beginPath();
@@ -2034,7 +2679,7 @@ export function TankCanvas({
           // Waving pennant
           const wave = Math.sin(timeSec * 8 + (flag.team === 'red' ? 0 : 2)) * 2;
           ctx.fillStyle = teamHex;
-          ctx.strokeStyle = '#1C2026';
+          ctx.strokeStyle = isDarkFlags ? '#F8FAFC' : '#1C2026';
           ctx.lineWidth = 1.2;
           ctx.beginPath();
           ctx.moveTo(0, -15);
@@ -2083,6 +2728,140 @@ export function TankCanvas({
         }
       }
 
+      // Live ambient regional atmosphere (excluding throne & tribute)
+      if (activeTheme !== 'classic' && activeTheme !== 'throne' && activeTheme !== 'tribute') {
+        const mw = renderWorld.maze.width;
+        const mh = renderWorld.maze.height;
+        ctx.save();
+        if (activeTheme === 'volcano') {
+          // Rising glowing magma embers & dark ash specks
+          for (let i = 0; i < 24; i += 1) {
+            const seed = i * 73.13;
+            const px = (seed * 9.7 + Math.sin(timeSec * 1.4 + i) * 28) % mw;
+            const py = mh - ((timeSec * (26 + (i % 5) * 8) + seed * 11) % mh);
+            const alpha = Math.sin((py / mh) * Math.PI) * 0.85;
+            ctx.globalAlpha = Math.max(0.08, alpha);
+            ctx.fillStyle = i % 3 === 0 ? '#FEF08A' : i % 3 === 1 ? '#F97316' : '#57534E';
+            ctx.beginPath();
+            ctx.arc(px < 0 ? px + mw : px, py, i % 3 === 0 ? 2.4 : 1.7, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (activeTheme === 'ice') {
+          // Gentle diagonal snowfall + sparkling diamond frost glints
+          for (let i = 0; i < 28; i += 1) {
+            const seed = i * 59.3;
+            const px = (seed * 13 + timeSec * (14 + (i % 4) * 5) + Math.sin(timeSec * 1.2 + i) * 14) % mw;
+            const py = (seed * 7 + timeSec * (24 + (i % 5) * 7)) % mh;
+            ctx.globalAlpha = 0.45 + (i % 3) * 0.16;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(px, py, i % 4 === 0 ? 2.4 : 1.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (activeTheme === 'desert') {
+          // Warm diagonal blowing sandstorm wisps
+          ctx.strokeStyle = 'rgba(217, 165, 92, 0.34)';
+          ctx.lineWidth = 1.6;
+          ctx.lineCap = 'round';
+          for (let i = 0; i < 16; i += 1) {
+            const px = ((timeSec * (120 + (i % 4) * 35) + i * 97) % (mw + 120)) - 60;
+            const py = ((i * 61 + timeSec * 18) % mh);
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(px + 28 + (i % 3) * 14, py + 5);
+            ctx.stroke();
+          }
+        } else if (activeTheme === 'swamp') {
+          // Moody drifting bayou mist patches + glowing dusk fireflies
+          for (let i = 0; i < 6; i += 1) {
+            const mx = ((i * 190 + timeSec * (9 + (i % 2) * 5)) % (mw + 160)) - 80;
+            const my = ((i * 97 + 40) % mh);
+            ctx.fillStyle = 'rgba(220, 236, 200, 0.1)';
+            ctx.beginPath();
+            ctx.ellipse(mx, my, 85, 28, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          for (let i = 0; i < 14; i += 1) {
+            const fx = ((i * 137 + Math.sin(timeSec * 0.9 + i) * 38) % mw + mw) % mw;
+            const fy = ((i * 89 + Math.cos(timeSec * 1.1 + i * 1.3) * 28) % mh + mh) % mh;
+            const glow = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(timeSec * 3.2 + i * 1.7));
+            ctx.globalAlpha = glow * 0.85;
+            ctx.fillStyle = '#FEF08A';
+            ctx.beginPath();
+            ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (activeTheme === 'the_night') {
+          // Fine suspended catacomb dust motes drifting across the obsidian darkness (lit inside tank vision)
+          for (let i = 0; i < 64; i += 1) {
+            const dx =
+              ((i * 113 + timeSec * (5 + (i % 4) * 2.5) + Math.sin(timeSec * 0.7 + i) * 18) % mw +
+                mw) %
+              mw;
+            const dy =
+              ((i * 79 + timeSec * (3.5 + (i % 3) * 1.8) + Math.cos(timeSec * 0.5 + i * 1.3) * 14) %
+                mh +
+                mh) %
+              mh;
+            const twinkle = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(timeSec * 2.1 + i * 1.9));
+            ctx.globalAlpha = twinkle * (i % 5 === 0 ? 0.75 : 0.42);
+            ctx.fillStyle = i % 4 === 0 ? '#FEF3C7' : '#CBD5E1';
+            ctx.beginPath();
+            ctx.arc(dx, dy, i % 6 === 0 ? 1.8 : 1.05, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (activeTheme === 'canyon') {
+          // Sweeping high-gale dust ribbons across the gorge
+          ctx.strokeStyle = 'rgba(255, 237, 213, 0.38)';
+          ctx.lineWidth = 1.8;
+          ctx.lineCap = 'round';
+          for (let i = 0; i < 14; i += 1) {
+            const px = ((timeSec * (160 + (i % 4) * 35) + i * 113) % (mw + 140)) - 70;
+            const py = ((i * 67 + Math.sin(timeSec * 2 + i) * 14) % mh + mh) % mh;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.quadraticCurveTo(px + 22, py - 4, px + 44, py);
+            ctx.stroke();
+          }
+        } else if (activeTheme === 'factory') {
+          // Subtle rising industrial steam wisps & pulsing energy node glints
+          for (let i = 0; i < 10; i += 1) {
+            const p = (timeSec * 0.65 + i * 0.31) % 1;
+            const sx = ((i * 157 + 60) % Math.max(120, mw - 80)) + 40;
+            const sy = ((i * 113 + 50) % Math.max(120, mh - 80)) + 40 - p * 30;
+            ctx.globalAlpha = (1 - p) * 0.24;
+            ctx.fillStyle = '#F1F5F9';
+            ctx.beginPath();
+            ctx.arc(sx, sy, 6 + p * 12, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (activeTheme === 'cyberpunk') {
+          // Glowing data pulses racing along grid boulevards + diagonal cyber-rain streaks
+          const cs = renderWorld.maze.cellSize;
+          ctx.lineCap = 'round';
+          for (let gx = cs; gx < mw; gx += cs * 2) {
+            const py = ((timeSec * 150 + gx * 1.7) % (mh + 60)) - 30;
+            ctx.strokeStyle = 'rgba(34, 211, 238, 0.72)';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(gx, py);
+            ctx.lineTo(gx, py + 28);
+            ctx.stroke();
+          }
+          ctx.lineWidth = 1.1;
+          for (let i = 0; i < 20; i += 1) {
+            const rx = ((i * 97 + timeSec * 130) % (mw + 60)) - 30;
+            const ry = ((i * 71 + timeSec * 290) % (mh + 60)) - 30;
+            ctx.strokeStyle = i % 2 === 0 ? 'rgba(34, 211, 238, 0.26)' : 'rgba(232, 121, 249, 0.24)';
+            ctx.beginPath();
+            ctx.moveTo(rx, ry);
+            ctx.lineTo(rx - 8, ry + 18);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
       // Pass 2: smoke, shockwaves, debris & kill flair over tanks and bushes
       for (let i = 0; i < particlesRef.current.length; i += 1) {
         const p = particlesRef.current[i];
@@ -2109,12 +2888,103 @@ export function TankCanvas({
         ctx.restore();
       }
 
+      // "The Night" pitch-black narrow vision mask: centered on tank(s), wide enough to see only the nearest wall
+      if (activeTheme === 'the_night') {
+        const mw = renderWorld.maze.width;
+        const mh = renderWorld.maze.height;
+        const cs = renderWorld.maze.cellSize;
+        if (!fogCacheRef.current) {
+          fogCacheRef.current = document.createElement('canvas');
+        }
+        const fogCanvas = fogCacheRef.current;
+        if (fogCanvas.width !== mw || fogCanvas.height !== mh) {
+          fogCanvas.width = mw;
+          fogCanvas.height = mh;
+        }
+        const fCtx = fogCanvas.getContext('2d');
+        if (fCtx) {
+          fCtx.globalCompositeOperation = 'source-over';
+          fCtx.clearRect(0, 0, mw, mh);
+          fCtx.fillStyle = 'rgba(2, 3, 6, 0.992)';
+          fCtx.fillRect(0, 0, mw, mh);
+
+          // Determine vision centers: focused alive tank in Solo/LAN, or all alive tanks on shared-screen local/TV
+          const focusedAlive = focusId
+            ? renderWorld.tanks.find((tk) => tk.id === focusId && tk.alive)
+            : undefined;
+          const visionTanks = focusedAlive
+            ? [focusedAlive]
+            : renderWorld.tanks.filter((tk) => tk.alive);
+
+          const visionOuter = cs * 1.24; // ~104px: tank + closest adjacent wall only
+          fCtx.globalCompositeOperation = 'destination-out';
+          for (let i = 0; i < visionTanks.length; i += 1) {
+            const vt = visionTanks[i];
+            const g = fCtx.createRadialGradient(
+              vt.x,
+              vt.y,
+              cs * 0.14,
+              vt.x,
+              vt.y,
+              visionOuter
+            );
+            g.addColorStop(0, 'rgba(0, 0, 0, 1)');
+            g.addColorStop(0.52, 'rgba(0, 0, 0, 0.96)');
+            g.addColorStop(0.78, 'rgba(0, 0, 0, 0.52)');
+            g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            fCtx.fillStyle = g;
+            fCtx.beginPath();
+            fCtx.arc(vt.x, vt.y, visionOuter, 0, Math.PI * 2);
+            fCtx.fill();
+          }
+
+          // Subtle brief glow where explosions burn in the dark
+          for (let i = 0; i < burningSitesRef.current.length; i += 1) {
+            const bs = burningSitesRef.current[i];
+            const br = 44 * clamp01(bs.life / bs.maxLife);
+            if (br < 8) continue;
+            const bg = fCtx.createRadialGradient(bs.x, bs.y, 4, bs.x, bs.y, br);
+            bg.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+            bg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            fCtx.fillStyle = bg;
+            fCtx.beginPath();
+            fCtx.arc(bs.x, bs.y, br, 0, Math.PI * 2);
+            fCtx.fill();
+          }
+          fCtx.globalCompositeOperation = 'source-over';
+          ctx.drawImage(fogCanvas, 0, 0);
+
+          // Delicate cold moonlight halo around each tank's sight circle
+          ctx.save();
+          for (let i = 0; i < visionTanks.length; i += 1) {
+            const vt = visionTanks[i];
+            const moonRim = ctx.createRadialGradient(
+              vt.x,
+              vt.y,
+              cs * 0.65,
+              vt.x,
+              vt.y,
+              visionOuter
+            );
+            moonRim.addColorStop(0, 'rgba(203, 213, 225, 0)');
+            moonRim.addColorStop(0.55, 'rgba(148, 163, 184, 0.08)');
+            moonRim.addColorStop(1, 'rgba(2, 3, 6, 0)');
+            ctx.fillStyle = moonRim;
+            ctx.beginPath();
+            ctx.arc(vt.x, vt.y, visionOuter, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+
       ctx.restore();
 
       // Subtle fading biome label when a special themed round starts
       if (biomeBannerRef.current && currMode !== 'attract') {
         const b = biomeBannerRef.current;
         const alpha = b.life > 0.6 ? 1 : clamp01(b.life / 0.6);
+        const isDarkBanner = activeTheme === 'the_night' || activeTheme === 'cyberpunk';
         ctx.save();
         ctx.scale(dpr, dpr);
         ctx.globalAlpha = alpha * 0.94;
@@ -2124,7 +2994,7 @@ export function TankCanvas({
         const bh = 28;
         const bx = (viewW - bw) / 2;
         const by = compactView ? 48 : 66;
-        ctx.fillStyle = '#FAF8F4';
+        ctx.fillStyle = isDarkBanner ? '#0B0F19' : '#FAF8F4';
         ctx.strokeStyle = b.color;
         ctx.lineWidth = 1.6;
         ctx.beginPath();

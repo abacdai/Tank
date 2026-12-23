@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import type { ClientInputState, GameWorldState, TankState } from '../src/shared/gameTypes.ts';
 import {
+  BULLET_SPEED,
   MAX_STANDARD_BULLETS,
   TANK_RADIUS,
+  TANK_SPEED,
   createWorld,
   getOrganicZonePoints,
   getTerrainZoneAt,
@@ -513,7 +515,7 @@ function testCyberpunkAndRarity(): void {
   assert.equal(cyberWorld.bullets.length, 0, 'EMP must clear nearby enemy bullets');
   assert.equal(cyberWorld.tanks[1].alive, false, 'EMP must eliminate nearby enemy tank');
 
-  // Random roll should be overwhelmingly classic (>80% over 300 trials)
+  // Random roll should stay predominantly classic (85% classic / 15% across 8 special biomes)
   let classicCount = 0;
   for (let i = 0; i < 300; i += 1) {
     const rw = createWorld(
@@ -531,7 +533,148 @@ function testCyberpunkAndRarity(): void {
     );
     if ((rw.maze.theme ?? 'classic') === 'classic') classicCount += 1;
   }
-  assert.ok(classicCount >= 240, `Expected special maps to be rare; classicCount=${classicCount}/300`);
+  assert.ok(
+    classicCount >= 225 && classicCount <= 285,
+    `Expected ~85% classic rolls with 15% special rate; classicCount=${classicCount}/300`
+  );
+
+  // Verify all 3 new nature biomes generate & enforce their distinctive physics traits
+  const idleInput: ClientInputState = {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    fire: false,
+    joyX: 0,
+    joyY: 0,
+  };
+
+  const volcano = createWorld(
+    [
+      { id: 'a', name: 'A', isBot: false },
+      { id: 'b', name: 'B', isBot: false },
+    ],
+    { targetScore: 3, powerUpsEnabled: false, friendlyFire: false, mazeScale: 'standard', mapTheme: 'volcano' }
+  );
+  assert.equal(volcano.maze.theme, 'volcano');
+  assert.ok(volcano.maze.zones?.some((z) => z.kind === 'lava'), 'Expected lava pools on volcano map');
+  volcano.maze.walls = [];
+  volcano.maze.zones = [{ kind: 'lava', x: 200, y: 200, w: 120, h: 120, radius: 60 }];
+  volcano.tanks[0].x = 200;
+  volcano.tanks[0].y = 200;
+  volcano.tanks[0].angle = 0;
+  volcano.tanks[1].x = 500;
+  volcano.tanks[1].y = 500;
+  stepWorld(volcano, { a: { ...idleInput, up: true }, b: idleInput }, FIXED_SIM_DT);
+  assert.ok(
+    volcano.tanks[0].vx > 0 && volcano.tanks[0].vx < TANK_SPEED * 0.78,
+    `Expected lava to drag tank to ~0.72x speed, got vx=${volcano.tanks[0].vx}`
+  );
+  volcano.bullets = [
+    {
+      id: 'lava_b1',
+      ownerId: 'a',
+      color: 'crimson',
+      kind: 'standard',
+      x: 200,
+      y: 200,
+      vx: BULLET_SPEED,
+      vy: 0,
+      radius: 4,
+      ttl: 4,
+      maxTtl: 4,
+      selfGrace: 0.2,
+      bounces: 0,
+    },
+  ];
+  stepWorld(volcano, { a: idleInput, b: idleInput }, FIXED_SIM_DT);
+  assert.equal(volcano.bullets[0].superheated, true, 'Bullet crossing lava must become superheated');
+  const heatedSpeed = Math.hypot(volcano.bullets[0].vx, volcano.bullets[0].vy);
+  assert.ok(
+    Math.abs(heatedSpeed - BULLET_SPEED * 1.3) < 1,
+    `Expected superheated speed 1.3x once (${BULLET_SPEED * 1.3}), got ${heatedSpeed}`
+  );
+  stepWorld(volcano, { a: idleInput, b: idleInput }, FIXED_SIM_DT);
+  assert.ok(
+    Math.abs(Math.hypot(volcano.bullets[0].vx, volcano.bullets[0].vy) - heatedSpeed) < 0.1,
+    'Superheated speed boost must only apply once'
+  );
+
+  const theNight = createWorld(
+    [
+      { id: 'a', name: 'A', isBot: false },
+      { id: 'b', name: 'B', isBot: false },
+    ],
+    { targetScore: 3, powerUpsEnabled: false, friendlyFire: false, mazeScale: 'standard', mapTheme: 'the_night' }
+  );
+  assert.equal(theNight.maze.theme, 'the_night');
+  assert.ok(theNight.maze.cols >= 12 && theNight.maze.rows >= 8, 'Expected monumental >=12x8 layout on the_night');
+  assert.equal(theNight.maze.bushes, undefined, 'the_night should not spawn jungle bushes');
+  assert.equal(theNight.maze.zones?.length ?? 0, 0, 'the_night should keep pure obsidian floor without water zones');
+
+  // Verify the_night ultra-rare 0.1% roll probability stays rare across 1500 rolls
+  let nightRollCount = 0;
+  for (let i = 0; i < 1500; i += 1) {
+    const rw = createWorld(
+      [
+        { id: 'a', name: 'A', isBot: false },
+        { id: 'b', name: 'B', isBot: false },
+      ],
+      { targetScore: 3, powerUpsEnabled: false, friendlyFire: false, mazeScale: 'compact', mapTheme: 'random' }
+    );
+    if (rw.maze.theme === 'the_night') nightRollCount += 1;
+  }
+  assert.ok(
+    nightRollCount <= 12,
+    `Expected the_night to be ultra-rare (0.1%); got ${nightRollCount}/1500`
+  );
+
+  const canyon = createWorld(
+    [
+      { id: 'a', name: 'A', isBot: false },
+      { id: 'b', name: 'B', isBot: false },
+    ],
+    { targetScore: 3, powerUpsEnabled: false, friendlyFire: false, mazeScale: 'standard', mapTheme: 'canyon' }
+  );
+  assert.equal(canyon.maze.theme, 'canyon');
+  assert.ok(
+    canyon.maze.zones?.some((z) => z.kind === 'wind' && typeof z.flowAngle === 'number'),
+    'Expected directional wind corridors on canyon map'
+  );
+  canyon.maze.walls = [];
+  canyon.maze.zones = [{ kind: 'wind', x: 200, y: 200, w: 180, h: 180, radius: 90, flowAngle: 0 }];
+  canyon.tanks[0].x = 200;
+  canyon.tanks[0].y = 200;
+  canyon.tanks[0].angle = 0;
+  canyon.tanks[1].x = 500;
+  canyon.tanks[1].y = 500;
+  stepWorld(canyon, { a: idleInput, b: idleInput }, FIXED_SIM_DT);
+  assert.ok(canyon.tanks[0].vx > 90, `Expected canyon wind push on idle tank, got vx=${canyon.tanks[0].vx}`);
+  canyon.bullets = [
+    {
+      id: 'wind_b1',
+      ownerId: 'a',
+      color: 'crimson',
+      kind: 'standard',
+      x: 150,
+      y: 200,
+      vx: BULLET_SPEED * 1.46,
+      vy: 0,
+      radius: 4,
+      ttl: 4,
+      maxTtl: 4,
+      selfGrace: 0.2,
+      bounces: 0,
+    },
+  ];
+  for (let i = 0; i < 6; i += 1) {
+    stepWorld(canyon, { a: idleInput, b: idleInput }, FIXED_SIM_DT);
+  }
+  const windBulletSpd = Math.hypot(canyon.bullets[0].vx, canyon.bullets[0].vy);
+  assert.ok(
+    windBulletSpd <= BULLET_SPEED * 1.48 + 0.5,
+    `Expected canyon wind bullet speed capped at 1.48x, got ${windBulletSpd}`
+  );
 }
 
 function testFactoryDoubleAmmoAndOrganicZones(): void {

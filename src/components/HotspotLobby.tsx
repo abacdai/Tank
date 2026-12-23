@@ -4,14 +4,19 @@ import {
   ArrowLeftRight,
   Check,
   Copy,
+  Crosshair,
+  Flag,
+  MapPin,
   Play,
   Plus,
   QrCode,
   RefreshCw,
+  Shield,
   Trash2,
   Users,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type {
   GameModeId,
@@ -58,12 +63,25 @@ interface HotspotLobbyProps {
   defaultMapTheme?: MazeThemeSelection;
 }
 
-const MODE_OPTIONS: Array<{ id: GameModeId; label: string }> = [
-  { id: 'classic', label: 'Classic' },
-  { id: 'control', label: 'Chiếm Điểm' },
-  { id: 'ctf', label: 'Cướp Cờ' },
-  { id: 'tdm', label: 'Chơi Đội' },
+const MODE_OPTIONS: Array<{ id: GameModeId; label: string; icon: typeof Crosshair }> = [
+  { id: 'classic', label: 'Cổ điển', icon: Crosshair },
+  { id: 'control', label: 'Chiếm điểm', icon: MapPin },
+  { id: 'ctf', label: 'Cướp cờ', icon: Flag },
+  { id: 'tdm', label: 'Đội', icon: Shield },
 ];
+
+const MAZE_SCALES: Array<{
+  id: MatchConfig['mazeScale'];
+  label: string;
+  rectW: number;
+  rectH: number;
+}> = [
+  { id: 'compact', label: 'Nhỏ', rectW: 15, rectH: 10 },
+  { id: 'standard', label: 'Vừa', rectW: 21, rectH: 14 },
+  { id: 'large', label: 'Lớn', rectW: 27, rectH: 17 },
+];
+
+const TARGET_SCORES = [3, 5, 10, 15];
 
 export function HotspotLobby({
   playerName,
@@ -139,6 +157,20 @@ export function HotspotLobby({
   const isTeamMode = activeMode === 'ctf' || activeMode === 'tdm';
   const myPlayer = currentRoom?.players.find((p) => p.id === myPlayerId);
 
+  const patchRoomConfig = (patch: Partial<MatchConfig>) => {
+    if (!currentRoom) return;
+    const next: MatchConfig = {
+      ...createConfig,
+      gameMode: currentRoom.gameMode,
+      targetScore: currentRoom.targetScore,
+      mazeScale: currentRoom.mazeScale ?? createConfig.mazeScale,
+      mapTheme: currentRoom.mapTheme ?? createConfig.mapTheme ?? 'random',
+      ...patch,
+    };
+    setCreateConfig(next);
+    onUpdateConfig(next);
+  };
+
   const renderPlayerCard = (p: RoomPlayerInfo) => {
     const pal = TANK_PALETTES[p.color] ?? TANK_PALETTES.crimson;
     const skinMeta = TANK_SKINS.find((s) => s.id === p.skinId);
@@ -148,24 +180,25 @@ export function HotspotLobby({
     return (
       <div
         key={p.id}
-        className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[#1C2026]/15 bg-white px-3 py-2.5"
+        className="flex min-w-0 items-center justify-between gap-2.5 rounded-2xl bg-white px-3.5 py-2.5 shadow-sm"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-3">
           <div className="relative shrink-0">
-            <PlayerAvatar avatarId={p.avatarId} size={34} />
+            <PlayerAvatar avatarId={p.avatarId} size={36} />
             <span
-              className="absolute -bottom-1 -right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full border border-[#1C2026]/15 bg-white shadow-xs"
+              className="absolute -bottom-1 -right-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-white shadow-xs"
               title={pal.label}
             >
               <TankIcon color={p.color} size={12} />
             </span>
           </div>
           <div className="min-w-0">
-            <p className="truncate text-xs font-semibold text-[#1C2026] sm:text-sm">
-              {p.name} {isMe ? '(Bạn)' : ''}
+            <p className="truncate text-sm font-bold text-[#1C2026]">
+              {p.name}
+              {isMe && <span className="ml-1.5 text-xs font-medium text-[#6B7280]">Bạn</span>}
             </p>
-            <p className="truncate text-[11px] text-[#6B7280]">
-              {p.isHost ? 'Chủ phòng' : p.isBot ? 'Bot AI' : 'Người chơi'}
+            <p className="truncate text-[11px] font-medium text-[#6B7280]">
+              {p.isHost ? 'Chủ phòng' : p.isBot ? 'Bot' : 'Người chơi'}
               {skinMeta ? ` · ${skinMeta.name}` : ''}
             </p>
           </div>
@@ -176,21 +209,21 @@ export function HotspotLobby({
             <button
               type="button"
               onClick={() => onSetTeam(otherTeam, p.id)}
-              className="rounded-md border border-[#1C2026]/15 bg-[#FAF8F4] p-1.5 text-[#4B5563] hover:bg-[#EAE5DA] hover:text-[#1C2026]"
+              className="rounded-xl p-2 text-[#4B5563] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
               title="Đổi đội cho Bot"
               aria-label={`Đổi đội cho ${p.name}`}
             >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
+              <ArrowLeftRight className="h-4 w-4" />
             </button>
           )}
           {isHost && p.isBot && (
             <button
               type="button"
               onClick={() => onRemoveBot(p.id)}
-              className="rounded-md p-1.5 text-[#6B7280] transition-colors hover:bg-[#FEE2E2] hover:text-[#D93829]"
+              className="rounded-xl p-2 text-[#6B7280] transition-colors hover:bg-[#FEE2E2] hover:text-[#D93829]"
               aria-label={`Xóa ${p.name}`}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4" />
             </button>
           )}
         </div>
@@ -199,70 +232,67 @@ export function HotspotLobby({
   };
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-x-hidden bg-[#F4F1EA] text-[#1C2026]">
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[#1C2026]/12 bg-[#FAF8F4] px-3 py-2.5 sm:px-8 sm:py-3.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+    <div className="relative flex h-full w-full flex-col overflow-x-hidden bg-[#EAE5DA] text-[#1C2026]">
+      <header className="flex shrink-0 items-center justify-between gap-2 bg-[#FAF8F4] px-3 py-3 shadow-xs sm:px-8">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={currentRoom ? onLeaveRoom : onBack}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#1C2026]/15 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1C2026] transition-colors hover:bg-[#EAE5DA] whitespace-nowrap sm:px-3 sm:text-sm"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#F0ECE2] px-3 text-xs font-bold text-[#1C2026] transition-colors hover:bg-[#E4DEC9] whitespace-nowrap sm:px-3.5 sm:text-sm"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>{currentRoom ? 'Rời' : 'Quay lại'}</span>
           </button>
-          <h1 className="min-w-0 truncate font-display text-base font-bold tracking-tight text-[#1C2026] sm:text-2xl">
-            {currentRoom ? currentRoom.name : 'Chơi Online / Local'}
+          <h1 className="min-w-0 truncate font-display text-lg font-bold tracking-tight text-[#1C2026] sm:text-2xl">
+            {currentRoom ? currentRoom.name : 'Online / Wi-Fi'}
           </h1>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 text-xs font-medium text-[#4B5563] sm:gap-3">
-          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white px-2 py-1 border border-[#1C2026]/10">
+        <div className="flex shrink-0 items-center gap-3 text-xs font-semibold text-[#4B5563]">
+          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap">
             {!wsConnected ? (
-              <WifiOff className="h-3.5 w-3.5 text-[#D93829]" />
+              <WifiOff className="h-4 w-4 text-[#D93829]" />
             ) : (
-              <Wifi className={`h-3.5 w-3.5 ${wsConnected ? 'text-[#059669]' : 'text-[#D97706]'}`} />
+              <Wifi className="h-4 w-4 text-[#059669]" />
             )}
             <span className="hidden sm:inline">
               {wsConnected ? 'Đã kết nối' : 'Đang nối...'}
-            </span>
-            <span className="sm:hidden">
-              {wsConnected ? 'LAN' : '...'}
             </span>
           </span>
           <button
             type="button"
             onClick={() => setShowQrModal(true)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#1C2026]/15 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1C2026] transition-colors hover:bg-[#EAE5DA] whitespace-nowrap sm:px-3"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-bold text-[#1C2026] shadow-sm transition-colors hover:bg-[#F3EFE6] whitespace-nowrap"
           >
-            <QrCode className="h-4 w-4" />
-            <span className="hidden sm:inline">Mã QR Kết Nối</span>
-            <span className="sm:hidden">Mã QR</span>
+            <QrCode className="h-4 w-4 text-[#D93829]" />
+            <span className="hidden sm:inline">Mã QR</span>
+            <span className="sm:hidden">QR</span>
           </button>
         </div>
       </header>
 
       {!wsConnected && !currentRoom && (
-        <div className="mx-auto mt-3 flex w-[calc(100%-1.5rem)] max-w-5xl flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#D97706]/35 bg-[#FFFBEB] px-4 py-2.5 text-xs text-[#92400E] sm:text-sm">
+        <div className="mx-auto mt-3 flex w-[calc(100%-1.5rem)] max-w-6xl flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#FFFBEB] px-4 py-3 text-xs font-medium text-[#92400E] shadow-xs sm:text-sm">
           <span className="min-w-0 flex-1">
-            Đang nối máy chủ phòng chơi. Hãy kiểm tra Wi-Fi hoặc điểm phát sóng LAN.
+            Đang nối máy chủ phòng chơi. Hãy kiểm tra Wi-Fi hoặc điểm phát sóng.
           </span>
           <button
             type="button"
             onClick={onBack}
-            className="shrink-0 rounded-md border border-[#92400E]/30 bg-white px-2.5 py-1 text-xs font-bold text-[#92400E] hover:bg-[#FEF3C7]"
+            className="shrink-0 rounded-xl bg-white px-3.5 py-1.5 text-xs font-bold text-[#92400E] shadow-xs transition-colors hover:bg-[#FEF3C7] whitespace-nowrap"
           >
-            Chơi Bot / 2P Offline
+            Chơi offline
           </button>
         </div>
       )}
 
       {errorMsg && (
-        <div className="mx-auto mt-3 flex w-[calc(100%-1.5rem)] max-w-5xl items-center justify-between rounded-lg border border-[#D93829]/30 bg-[#FEF2F2] px-4 py-2.5 text-sm text-[#991B1B]">
+        <div className="mx-auto mt-3 flex w-[calc(100%-1.5rem)] max-w-6xl items-center justify-between rounded-2xl bg-[#FEF2F2] px-4 py-3 text-sm font-medium text-[#991B1B] shadow-xs">
           <span>{errorMsg}</span>
           <button
             type="button"
             onClick={onClearError}
-            className="ml-4 shrink-0 font-semibold underline hover:no-underline"
+            className="ml-4 shrink-0 font-bold underline hover:no-underline"
           >
             Đóng
           </button>
@@ -273,28 +303,24 @@ export function HotspotLobby({
         {currentRoom ? (
           <>
             <section className="flex min-w-0 flex-col gap-4 lg:col-span-7">
-              <div className="min-w-0 overflow-hidden rounded-xl border border-[#1C2026]/12 bg-[#FAF8F4] p-4 sm:p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1C2026]/10 pb-3.5">
+              <div className="min-w-0 rounded-2xl bg-[#FAF8F4] p-5 shadow-md sm:p-6">
+                <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[#1C2026]/8 pb-4">
                   <div>
-                    <p className="text-xs font-medium text-[#6B7280]">Mã phòng</p>
-                    <p className="font-mono-tabular text-2xl font-bold tracking-wider text-[#1C2026] sm:text-3xl">
+                    <p className="text-xs font-semibold text-[#6B7280]">Mã phòng</p>
+                    <p className="font-mono-tabular text-3xl font-bold tracking-wider text-[#1C2026]">
                       {currentRoom.code}
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-[#4B5563] sm:text-sm">
-                    <span className="rounded-md bg-[#1C2026] px-2 py-0.5 text-xs font-bold text-white">
-                      {GAME_MODE_LABELS[currentRoom.gameMode]}
-                    </span>
-                    <span>{currentRoom.playerCount} xe (Không giới hạn)</span>
-                    <span aria-hidden="true">·</span>
-                    <span>Đích {currentRoom.targetScore}</span>
-                  </div>
+                  <p className="text-xs font-medium text-[#6B7280] sm:text-sm">
+                    {GAME_MODE_LABELS[currentRoom.gameMode]} · {currentRoom.playerCount} xe · Đích{' '}
+                    {currentRoom.targetScore}
+                  </p>
                 </div>
 
                 {currentRoom.gameMode === 'classic' && currentRoom.playerCount > 4 && (
-                  <div className="mt-3 rounded-lg border border-[#2563EB]/25 bg-[#EFF6FF] px-3 py-2 text-xs font-semibold text-[#1E3A8A]">
-                    Bản đồ tự mở rộng thành đấu trường đa giác {currentRoom.playerCount} góc (mỗi xe 1 góc).
-                  </div>
+                  <p className="mt-3 rounded-xl bg-[#EFF6FF] px-3.5 py-2 text-xs font-semibold text-[#1E3A8A]">
+                    Bản đồ tự mở rộng thành đấu trường {currentRoom.playerCount} góc.
+                  </p>
                 )}
 
                 {isTeamMode ? (
@@ -311,10 +337,8 @@ export function HotspotLobby({
                       return (
                         <div
                           key={teamId}
-                          className={`flex min-w-0 flex-col gap-2 rounded-xl border p-3 ${
-                            isRed
-                              ? 'border-[#D93829]/30 bg-[#FEF2F2]/45'
-                              : 'border-[#2563EB]/30 bg-[#EFF6FF]/45'
+                          className={`flex min-w-0 flex-col gap-2.5 rounded-2xl p-3.5 ${
+                            isRed ? 'bg-[#FEE2E2]/45' : 'bg-[#DBEAFE]/45'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -323,14 +347,14 @@ export function HotspotLobby({
                                 isRed ? 'text-[#B91C1C]' : 'text-[#1D4ED8]'
                               }`}
                             >
-                              {isRed ? 'Đội Đỏ' : 'Đội Xanh'} ({teamPlayers.length})
+                              {isRed ? 'Đội Đỏ' : 'Đội Xanh'} · {teamPlayers.length}
                             </span>
                             <div className="flex items-center gap-1.5">
                               {!iAmInTeam && (
                                 <button
                                   type="button"
                                   onClick={() => onSetTeam(teamId)}
-                                  className={`rounded-md px-2 py-1 text-[11px] font-bold text-white ${
+                                  className={`rounded-xl px-2.5 py-1 text-xs font-bold text-white shadow-xs ${
                                     isRed
                                       ? 'bg-[#D93829] hover:bg-[#B91C1C]'
                                       : 'bg-[#2563EB] hover:bg-[#1D4ED8]'
@@ -343,9 +367,9 @@ export function HotspotLobby({
                                 <button
                                   type="button"
                                   onClick={() => onAddBot(teamId)}
-                                  className="inline-flex items-center gap-1 rounded-md border border-[#1C2026]/15 bg-white px-2 py-1 text-[11px] font-semibold text-[#1C2026] hover:bg-[#EAE5DA]"
+                                  className="inline-flex items-center gap-1 rounded-xl bg-white px-2.5 py-1 text-xs font-bold text-[#1C2026] shadow-xs hover:bg-[#F3EFE6]"
                                 >
-                                  <Plus className="h-3 w-3" />
+                                  <Plus className="h-3.5 w-3.5" />
                                   <span>Bot</span>
                                 </button>
                               )}
@@ -354,8 +378,8 @@ export function HotspotLobby({
 
                           <div className="flex flex-col gap-2">
                             {teamPlayers.length === 0 ? (
-                              <p className="py-3 text-center text-xs text-[#6B7280]">
-                                Chưa có xe tăng
+                              <p className="py-4 text-center text-xs font-medium text-[#6B7280]">
+                                Chưa có xe
                               </p>
                             ) : (
                               teamPlayers.map(renderPlayerCard)
@@ -366,7 +390,7 @@ export function HotspotLobby({
                     })}
                   </div>
                 ) : (
-                  <div className="mt-4 flex flex-col gap-3">
+                  <div className="mt-4 flex flex-col gap-2.5">
                     <div className="grid gap-2.5 sm:grid-cols-2">
                       {currentRoom.players.map(renderPlayerCard)}
                     </div>
@@ -374,131 +398,140 @@ export function HotspotLobby({
                       <button
                         type="button"
                         onClick={() => onAddBot()}
-                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#1C2026]/25 bg-white/80 py-2.5 text-xs font-bold text-[#1C2026] transition-colors hover:bg-white"
+                        className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-2xl bg-[#F0ECE2] text-xs font-bold text-[#1C2026] transition-colors hover:bg-[#E4DEC9]"
                       >
                         <Plus className="h-4 w-4" />
-                        <span>Thêm Bot AI</span>
+                        <span>Thêm bot</span>
                       </button>
                     )}
                   </div>
                 )}
 
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#1C2026]/10 pt-4">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <label className="flex items-center gap-1.5 text-xs font-medium text-[#4B5563]">
-                      <span>Chế độ:</span>
-                      <select
-                        disabled={!isHost}
-                        value={currentRoom.gameMode}
-                        onChange={(e) => {
-                          const next = {
-                            ...createConfig,
-                            targetScore: currentRoom.targetScore,
-                            mazeScale: currentRoom.mazeScale ?? createConfig.mazeScale,
-                            gameMode: e.target.value as GameModeId,
-                          };
-                          setCreateConfig(next);
-                          onUpdateConfig(next);
-                        }}
-                        className="rounded-md border border-[#1C2026]/20 bg-white px-2 py-1 text-xs font-semibold text-[#1C2026] disabled:opacity-60"
-                      >
-                        {MODE_OPTIONS.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="flex items-center gap-1.5 text-xs font-medium text-[#4B5563]">
-                      <span>Đích:</span>
-                      <select
-                        disabled={!isHost}
-                        value={currentRoom.targetScore}
-                        onChange={(e) => {
-                          const next = {
-                            ...createConfig,
-                            gameMode: currentRoom.gameMode,
-                            mazeScale: currentRoom.mazeScale ?? createConfig.mazeScale,
-                            targetScore: Number(e.target.value),
-                          };
-                          setCreateConfig(next);
-                          onUpdateConfig(next);
-                        }}
-                        className="rounded-md border border-[#1C2026]/20 bg-white px-2 py-1 text-xs font-semibold text-[#1C2026] disabled:opacity-60"
-                      >
-                        <option value={3}>3 điểm</option>
-                        <option value={5}>5 điểm</option>
-                        <option value={10}>10 điểm</option>
-                        <option value={15}>15 điểm</option>
-                      </select>
-                    </label>
-
-                    <label className="flex items-center gap-1.5 text-xs font-medium text-[#4B5563]">
-                      <span>Bản đồ:</span>
-                      <select
-                        disabled={!isHost}
-                        value={currentRoom.mazeScale ?? createConfig.mazeScale}
-                        onChange={(e) => {
-                          const next = {
-                            ...createConfig,
-                            gameMode: currentRoom.gameMode,
-                            targetScore: currentRoom.targetScore,
-                            mazeScale: e.target.value as MatchConfig['mazeScale'],
-                          };
-                          setCreateConfig(next);
-                          onUpdateConfig(next);
-                        }}
-                        className="rounded-md border border-[#1C2026]/20 bg-white px-2 py-1 text-xs font-semibold text-[#1C2026] disabled:opacity-60"
-                      >
-                        <option value="compact">Gọn</option>
-                        <option value="standard">Chuẩn</option>
-                        <option value="large">Rộng</option>
-                      </select>
-                    </label>
-
-                    {allowMapSelection && (
-                      <label className="flex items-center gap-1.5 text-xs font-medium text-[#4B5563]">
-                        <span>Địa hình:</span>
-                        <select
-                          disabled={!isHost}
-                          value={currentRoom.mapTheme ?? createConfig.mapTheme ?? 'random'}
-                          onChange={(e) => {
-                            const next = {
-                              ...createConfig,
-                              gameMode: currentRoom.gameMode,
-                              targetScore: currentRoom.targetScore,
-                              mazeScale: currentRoom.mazeScale ?? createConfig.mazeScale,
-                              mapTheme: e.target.value as MazeThemeSelection,
-                            };
-                            setCreateConfig(next);
-                            onUpdateConfig(next);
-                          }}
-                          className="rounded-md border border-[#1C2026]/20 bg-white px-2 py-1 text-xs font-semibold text-[#1C2026] disabled:opacity-60"
-                        >
-                          {MAZE_THEME_OPTIONS.map((opt) => (
-                            <option key={opt.id} value={opt.id}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
+                {/* Host match settings */}
+                <div className="mt-5 flex flex-col gap-4 border-t border-[#1C2026]/8 pt-4">
+                  <div>
+                    <p className="mb-2 text-xs font-semibold text-[#6B7280]">Chế độ</p>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {MODE_OPTIONS.map(({ id, label, icon: Icon }) => {
+                        const active = currentRoom.gameMode === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            disabled={!isHost}
+                            onClick={() => patchRoomConfig({ gameMode: id })}
+                            className={`flex flex-col items-center justify-center gap-1 rounded-xl py-2.5 text-[11px] font-bold transition-all disabled:cursor-default disabled:opacity-70 sm:text-xs ${
+                              active
+                                ? 'bg-[#1C2026] text-white shadow-sm'
+                                : 'bg-white text-[#4B5563] shadow-sm hover:bg-[#F3EFE6] hover:text-[#1C2026]'
+                            }`}
+                          >
+                            <Icon className="h-4 w-4" />
+                            <span className="whitespace-nowrap">{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <p className="mb-2 text-xs font-semibold text-[#6B7280]">Bản đồ</p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {MAZE_SCALES.map(({ id, label, rectW, rectH }) => {
+                          const active = (currentRoom.mazeScale ?? createConfig.mazeScale) === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              disabled={!isHost}
+                              onClick={() => patchRoomConfig({ mazeScale: id })}
+                              className={`flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-xs font-bold transition-all disabled:cursor-default disabled:opacity-70 ${
+                                active
+                                  ? 'bg-[#1C2026] text-white shadow-sm'
+                                  : 'bg-white text-[#4B5563] shadow-sm hover:bg-[#F3EFE6]'
+                              }`}
+                            >
+                              <span
+                                className={`block rounded-[2px] border-[1.5px] ${
+                                  active ? 'border-white bg-white/25' : 'border-current opacity-70'
+                                }`}
+                                style={{ width: rectW, height: rectH }}
+                              />
+                              <span>{label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="mb-2 text-xs font-semibold text-[#6B7280]">Điểm thắng</p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {TARGET_SCORES.map((s) => {
+                          const active = currentRoom.targetScore === s;
+                          return (
+                            <button
+                              key={s}
+                              type="button"
+                              disabled={!isHost}
+                              onClick={() => patchRoomConfig({ targetScore: s })}
+                              className={`h-[56px] rounded-xl font-mono-tabular text-sm font-bold transition-all disabled:cursor-default disabled:opacity-70 ${
+                                active
+                                  ? 'bg-[#1C2026] text-white shadow-sm'
+                                  : 'bg-white text-[#4B5563] shadow-sm hover:bg-[#F3EFE6]'
+                              }`}
+                            >
+                              {s}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {allowMapSelection && (
+                    <div>
+                      <p className="mb-2 text-xs font-semibold text-[#6B7280]">Địa hình</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {MAZE_THEME_OPTIONS.map((opt) => {
+                          const active =
+                            (currentRoom.mapTheme ?? createConfig.mapTheme ?? 'random') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              disabled={!isHost}
+                              onClick={() =>
+                                patchRoomConfig({ mapTheme: opt.id as MazeThemeSelection })
+                              }
+                              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-all disabled:cursor-default disabled:opacity-70 ${
+                                active
+                                  ? 'bg-[#1C2026] text-white shadow-sm'
+                                  : 'bg-white text-[#4B5563] shadow-sm hover:bg-[#F3EFE6]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {isHost ? (
                     <button
                       type="button"
                       onClick={onStartMatch}
                       disabled={currentRoom.playerCount < 2}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D93829] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#B91C1C] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                      className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#D93829] px-5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#B91C1C] disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <Play className="h-4 w-4 fill-current" />
-                      <span>Bắt Đầu Trận Đấu</span>
+                      <span>Bắt đầu · {currentRoom.playerCount} xe</span>
                     </button>
                   ) : (
-                    <p className="text-xs font-medium text-[#4B5563] sm:text-sm">
-                      Đang chờ chủ phòng bắt đầu...
+                    <p className="py-1 text-center text-xs font-medium text-[#6B7280] sm:text-sm">
+                      Chờ chủ phòng bắt đầu...
                     </p>
                   )}
                 </div>
@@ -506,23 +539,27 @@ export function HotspotLobby({
             </section>
 
             <aside className="flex min-w-0 flex-col gap-4 lg:col-span-5">
-              <div className="min-w-0 overflow-hidden rounded-xl border border-[#1C2026]/12 bg-[#FAF8F4] p-4 sm:p-5">
+              <div className="min-w-0 rounded-2xl bg-[#FAF8F4] p-5 shadow-md sm:p-6">
                 <h2 className="font-display text-lg font-bold text-[#1C2026]">
-                  Mời Bạn Qua Wi-Fi
+                  Mời bạn qua Wi-Fi
                 </h2>
 
-                <div className="mt-3 flex flex-col items-center gap-3 rounded-lg border border-[#1C2026]/10 bg-white p-4">
-                  <QrCodeSvg value={shareUrl} size={150} />
-                  <p className="font-mono-tabular break-all text-center text-xs font-medium text-[#4B5563]">
+                <div className="mt-4 flex flex-col items-center gap-3.5 rounded-2xl bg-white p-5 shadow-xs">
+                  <QrCodeSvg value={shareUrl} size={160} />
+                  <p className="font-mono-tabular break-all text-center text-xs font-medium text-[#6B7280]">
                     {shareUrl}
                   </p>
                   <button
                     type="button"
                     onClick={() => void handleCopy(shareUrl)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4] px-3 py-1.5 text-xs font-semibold text-[#1C2026] hover:bg-[#EAE5DA]"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#F0ECE2] px-4 text-xs font-bold text-[#1C2026] transition-colors hover:bg-[#E4DEC9]"
                   >
-                    {copiedUrl ? <Check className="h-3.5 w-3.5 text-[#059669]" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedUrl ? 'Đã sao chép' : 'Sao chép liên kết phòng'}</span>
+                    {copiedUrl ? (
+                      <Check className="h-4 w-4 text-[#059669]" />
+                    ) : (
+                      <Copy className="h-4 w-4" />
+                    )}
+                    <span>{copiedUrl ? 'Đã sao chép' : 'Sao chép link phòng'}</span>
                   </button>
                 </div>
               </div>
@@ -531,127 +568,156 @@ export function HotspotLobby({
         ) : (
           <>
             <section className="flex min-w-0 flex-col gap-4 lg:col-span-5">
-              <div className="min-w-0 overflow-hidden rounded-xl border border-[#1C2026]/12 bg-[#FAF8F4] p-4 sm:p-5">
-                <label className="block text-xs font-semibold text-[#4B5563]">
-                  Tên hiển thị của bạn
+              <div className="min-w-0 rounded-2xl bg-[#FAF8F4] p-5 shadow-md sm:p-6">
+                <label className="block">
+                  <span className="text-xs font-semibold text-[#6B7280]">Tên của bạn</span>
                   <input
                     type="text"
                     maxLength={18}
                     value={playerName}
                     onChange={(e) => onPlayerNameChange(e.target.value)}
-                    placeholder="Nhập tên chiến binh..."
-                    className="mt-1.5 w-full min-w-0 rounded-lg border border-[#1C2026]/20 bg-white px-3.5 py-2 text-sm font-medium text-[#1C2026] focus:border-[#D93829] focus:outline-none"
+                    placeholder="Nhập tên..."
+                    className="mt-1 w-full border-b-2 border-[#1C2026]/15 bg-transparent pb-1.5 font-display text-lg font-bold text-[#1C2026] placeholder:font-normal placeholder:text-[#9CA3AF] focus:border-[#D93829] focus:outline-none"
                   />
                 </label>
 
-                <div className="mt-4 border-t border-[#1C2026]/10 pt-4">
+                <div className="mt-5 border-t border-[#1C2026]/8 pt-5">
                   <h2 className="font-display text-lg font-bold text-[#1C2026]">
-                    Tạo Phòng Chơi Mới
+                    Tạo phòng mới
                   </h2>
-                  <div className="mt-3 flex flex-col gap-3">
+                  <div className="mt-3.5 flex flex-col gap-4">
                     <input
                       type="text"
                       maxLength={26}
                       value={roomName}
                       onChange={(e) => setRoomName(e.target.value)}
-                      placeholder="Tên phòng..."
-                      className="w-full min-w-0 rounded-lg border border-[#1C2026]/20 bg-white px-3.5 py-2 text-sm text-[#1C2026] focus:border-[#D93829] focus:outline-none"
+                      placeholder="Tên phòng (tùy chọn)..."
+                      className="w-full rounded-xl bg-white px-3.5 py-2.5 text-sm font-medium text-[#1C2026] shadow-xs placeholder:text-[#9CA3AF] focus:outline-none focus:ring-2 focus:ring-[#D93829]/40"
                     />
 
                     <div>
-                      <p className="text-xs font-medium text-[#4B5563]">Chế độ chơi</p>
-                      <div className="mt-1.5 grid grid-cols-2 gap-2">
-                        {MODE_OPTIONS.map((m) => {
-                          const selected = (createConfig.gameMode ?? 'classic') === m.id;
+                      <p className="mb-2 text-xs font-semibold text-[#6B7280]">Chế độ</p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {MODE_OPTIONS.map(({ id, label, icon: Icon }) => {
+                          const selected = (createConfig.gameMode ?? 'classic') === id;
                           return (
                             <button
-                              key={m.id}
+                              key={id}
                               type="button"
-                              onClick={() => setCreateConfig({ ...createConfig, gameMode: m.id })}
-                              className={`rounded-lg border px-3 py-2 text-xs font-bold transition-colors ${
+                              onClick={() => setCreateConfig({ ...createConfig, gameMode: id })}
+                              className={`flex flex-col items-center justify-center gap-1 rounded-xl py-2.5 text-[11px] font-bold transition-all ${
                                 selected
-                                  ? 'border-[#1C2026] bg-[#1C2026] text-white'
-                                  : 'border-[#1C2026]/15 bg-white text-[#1C2026] hover:bg-[#EAE5DA]'
+                                  ? 'bg-[#1C2026] text-white shadow-sm'
+                                  : 'bg-white text-[#4B5563] shadow-sm hover:bg-[#F3EFE6] hover:text-[#1C2026]'
                               }`}
                             >
-                              {m.label}
+                              <Icon className="h-4 w-4" />
+                              <span className="whitespace-nowrap">{label}</span>
                             </button>
                           );
                         })}
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <label className="min-w-0 text-xs font-medium text-[#4B5563]">
-                        Điểm thắng
-                        <select
-                          value={createConfig.targetScore}
-                          onChange={(e) =>
-                            setCreateConfig({ ...createConfig, targetScore: Number(e.target.value) })
-                          }
-                          className="mt-1 w-full rounded-lg border border-[#1C2026]/20 bg-white px-2.5 py-2 text-sm font-medium text-[#1C2026]"
-                        >
-                          <option value={3}>3 điểm</option>
-                          <option value={5}>5 điểm</option>
-                          <option value={10}>10 điểm</option>
-                          <option value={15}>15 điểm</option>
-                        </select>
-                      </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <p className="mb-2 text-xs font-semibold text-[#6B7280]">Bản đồ</p>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {MAZE_SCALES.map(({ id, label, rectW, rectH }) => {
+                            const active = createConfig.mazeScale === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() => setCreateConfig({ ...createConfig, mazeScale: id })}
+                                className={`flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-bold transition-all ${
+                                  active
+                                    ? 'bg-[#1C2026] text-white shadow-sm'
+                                    : 'bg-white text-[#4B5563] shadow-sm hover:bg-[#F3EFE6]'
+                                }`}
+                              >
+                                <span
+                                  className={`block rounded-[2px] border-[1.5px] ${
+                                    active
+                                      ? 'border-white bg-white/25'
+                                      : 'border-current opacity-70'
+                                  }`}
+                                  style={{ width: rectW, height: rectH }}
+                                />
+                                <span>{label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
 
-                      <label className="min-w-0 text-xs font-medium text-[#4B5563]">
-                        Kích thước mê cung
-                        <select
-                          value={createConfig.mazeScale}
-                          onChange={(e) =>
-                            setCreateConfig({
-                              ...createConfig,
-                              mazeScale: e.target.value as MatchConfig['mazeScale'],
-                            })
-                          }
-                          className="mt-1 w-full rounded-lg border border-[#1C2026]/20 bg-white px-2.5 py-2 text-sm font-medium text-[#1C2026]"
-                        >
-                          <option value="compact">Gọn (8x6)</option>
-                          <option value="standard">Chuẩn (10x7)</option>
-                          <option value="large">Rộng (12x8)</option>
-                        </select>
-                      </label>
-
-                      {allowMapSelection && (
-                        <label className="col-span-2 min-w-0 text-xs font-medium text-[#4B5563]">
-                          Bản đồ đặc biệt
-                          <select
-                            value={createConfig.mapTheme ?? 'random'}
-                            onChange={(e) =>
-                              setCreateConfig({
-                                ...createConfig,
-                                mapTheme: e.target.value as MazeThemeSelection,
-                              })
-                            }
-                            className="mt-1 w-full rounded-lg border border-[#1C2026]/20 bg-white px-2.5 py-2 text-sm font-medium text-[#1C2026]"
-                          >
-                            {MAZE_THEME_OPTIONS.map((opt) => (
-                              <option key={opt.id} value={opt.id}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
+                      <div>
+                        <p className="mb-2 text-xs font-semibold text-[#6B7280]">Điểm thắng</p>
+                        <div className="grid grid-cols-4 gap-1">
+                          {TARGET_SCORES.map((s) => {
+                            const active = createConfig.targetScore === s;
+                            return (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() => setCreateConfig({ ...createConfig, targetScore: s })}
+                                className={`h-[52px] rounded-xl font-mono-tabular text-sm font-bold transition-all ${
+                                  active
+                                    ? 'bg-[#1C2026] text-white shadow-sm'
+                                    : 'bg-white text-[#4B5563] shadow-sm hover:bg-[#F3EFE6]'
+                                }`}
+                              >
+                                {s}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
+
+                    {allowMapSelection && (
+                      <div>
+                        <p className="mb-2 text-xs font-semibold text-[#6B7280]">Địa hình</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {MAZE_THEME_OPTIONS.map((opt) => {
+                            const active = (createConfig.mapTheme ?? 'random') === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  setCreateConfig({
+                                    ...createConfig,
+                                    mapTheme: opt.id as MazeThemeSelection,
+                                  })
+                                }
+                                className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-all ${
+                                  active
+                                    ? 'bg-[#1C2026] text-white shadow-sm'
+                                    : 'bg-white text-[#4B5563] shadow-sm hover:bg-[#F3EFE6]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     <button
                       type="button"
                       onClick={() => onCreateRoom(roomName, createConfig)}
-                      className="mt-1 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D93829] px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-[#B91C1C]"
+                      className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#D93829] px-4 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#B91C1C]"
                     >
                       <Plus className="h-4 w-4" />
-                      <span>{isLocalNetworkHost ? 'Tạo Phòng Local' : 'Tạo Phòng Online'}</span>
+                      <span>{isLocalNetworkHost ? 'Tạo phòng Local' : 'Tạo phòng Online'}</span>
                     </button>
                   </div>
                 </div>
 
-                <div className="mt-4 border-t border-[#1C2026]/10 pt-4">
-                  <p className="text-xs font-semibold text-[#4B5563]">Vào nhanh bằng mã phòng</p>
+                <div className="mt-5 border-t border-[#1C2026]/8 pt-4">
+                  <p className="text-xs font-semibold text-[#6B7280]">Vào nhanh bằng mã</p>
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
@@ -673,14 +739,14 @@ export function HotspotLobby({
                       maxLength={10}
                       value={joinCode}
                       onChange={(e) => setJoinCode(e.target.value)}
-                      placeholder="Nhập mã 4 số..."
-                      className="font-mono-tabular min-w-0 flex-1 rounded-lg border border-[#1C2026]/20 bg-white px-3 py-2 text-sm font-semibold text-[#1C2026] focus:border-[#1C2026] focus:outline-none"
+                      placeholder="Mã 4 số..."
+                      className="font-mono-tabular min-w-0 flex-1 rounded-xl bg-white px-3.5 py-2.5 text-sm font-bold text-[#1C2026] shadow-xs placeholder:font-normal placeholder:text-[#9CA3AF] focus:outline-none focus:ring-2 focus:ring-[#1C2026]/25"
                     />
                     <button
                       type="submit"
-                      className="shrink-0 rounded-lg border border-[#1C2026]/20 bg-[#1C2026] px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#374151] whitespace-nowrap"
+                      className="h-10 shrink-0 rounded-xl bg-[#1C2026] px-4 text-sm font-bold text-white shadow-xs transition-colors hover:bg-[#374151] whitespace-nowrap"
                     >
-                      Vào Phòng
+                      Vào
                     </button>
                   </form>
                 </div>
@@ -688,25 +754,25 @@ export function HotspotLobby({
             </section>
 
             <section className="flex min-w-0 flex-col gap-4 lg:col-span-7">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-bold text-[#1C2026]">
-                  Phòng Đang Mở
+                  Phòng đang mở
                 </h2>
                 <button
                   type="button"
                   onClick={onRefreshNetwork}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#1C2026]/15 bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2026] hover:bg-[#EAE5DA]"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#FAF8F4] px-3.5 text-xs font-bold text-[#1C2026] shadow-sm transition-colors hover:bg-white whitespace-nowrap"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>Quét lại</span>
                 </button>
               </div>
 
-              <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-2.5">
                 {allRooms.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#1C2026]/20 bg-[#FAF8F4] px-6 py-10 text-center">
-                    <Users className="h-8 w-8 text-[#9CA3AF]" />
-                    <p className="mt-3 text-sm font-semibold text-[#1C2026]">
+                  <div className="flex flex-col items-center justify-center rounded-2xl bg-[#FAF8F4]/80 px-6 py-12 text-center shadow-xs">
+                    <Users className="h-9 w-9 text-[#9CA3AF]" />
+                    <p className="mt-3 text-sm font-semibold text-[#4B5563]">
                       Chưa có phòng nào đang mở
                     </p>
                   </div>
@@ -736,50 +802,42 @@ export function HotspotLobby({
                             handleCardClick();
                           }
                         }}
-                        className={`flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3.5 transition-colors sm:px-5 ${
+                        className={`flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3.5 transition-all sm:px-5 ${
                           isJoinable || (rm.isExternalPeer && rm.sourceUrl)
-                            ? 'cursor-pointer border-[#1C2026]/15 bg-white hover:border-[#1C2026]/35 hover:bg-[#FAF8F4]'
-                            : 'border-[#1C2026]/10 bg-white/80'
+                            ? 'cursor-pointer bg-white shadow-sm hover:shadow-md'
+                            : 'bg-white/75 opacity-80 shadow-xs'
                         }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="truncate font-display text-base font-bold text-[#1C2026]">
-                              {rm.name}
-                            </h3>
-                            <span className="font-mono-tabular text-xs font-bold text-[#4B5563]">
+                          <h3 className="truncate font-display text-base font-bold text-[#1C2026]">
+                            {rm.name}
+                          </h3>
+                          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs font-medium text-[#6B7280]">
+                            <span className="font-mono-tabular font-bold text-[#1C2026]">
                               #{rm.code}
                             </span>
-                            <span className="rounded bg-[#EAE5DA] px-1.5 py-0.5 text-[11px] font-bold text-[#1C2026]">
-                              {GAME_MODE_LABELS[mode]}
-                            </span>
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[#6B7280]">
-                            <span>Chủ: {rm.hostName}</span>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono-tabular">
-                              {rm.playerCount} người chơi
-                            </span>
+                            <span>{GAME_MODE_LABELS[mode]}</span>
                             <span aria-hidden="true">·</span>
-                            <span>
-                              {rm.phase === 'WAITING' ? 'Đang chờ' : 'Đang đấu'}
-                            </span>
+                            <span className="font-mono-tabular">{rm.playerCount} người</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{rm.phase === 'WAITING' ? 'Đang chờ' : 'Đang đấu'}</span>
                             {rm.isExternalPeer && rm.sourceUrl && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span>LAN: {rm.sourceUrl}</span>
+                                <span>{rm.sourceUrl}</span>
                               </>
                             )}
-                          </div>
+                          </p>
                         </div>
 
                         {rm.isExternalPeer && rm.sourceUrl ? (
                           <a
                             href={`${rm.sourceUrl}/?room=${rm.code}`}
                             onClick={(e) => e.stopPropagation()}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
+                            className="inline-flex h-10 shrink-0 items-center rounded-xl bg-[#2563EB] px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
                           >
-                            <span>Chuyển sang phòng</span>
+                            Chuyển phòng
                           </a>
                         ) : (
                           <button
@@ -789,15 +847,13 @@ export function HotspotLobby({
                               e.stopPropagation();
                               onJoinRoom(rm.code);
                             }}
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#1C2026] px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-[#374151] disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                            className="inline-flex h-10 shrink-0 items-center rounded-xl bg-[#1C2026] px-4 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#374151] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap"
                           >
-                            <span>
-                              {rm.phase === 'WAITING'
-                                ? 'Vào Phòng'
-                                : isJoinable
-                                  ? 'Vào Trận'
-                                  : 'Đang Đấu'}
-                            </span>
+                            {rm.phase === 'WAITING'
+                              ? 'Vào phòng'
+                              : isJoinable
+                                ? 'Vào trận'
+                                : 'Đang đấu'}
                           </button>
                         )}
                       </div>
@@ -806,13 +862,11 @@ export function HotspotLobby({
                 )}
               </div>
 
-              <div className="mt-auto min-w-0 overflow-hidden rounded-xl border border-[#1C2026]/12 bg-[#FAF8F4] p-4">
+              <div className="mt-auto min-w-0 rounded-2xl bg-[#FAF8F4] p-4 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-[#1C2026]">
-                      Địa chỉ Hotspot
-                    </p>
-                    <p className="mt-0.5 truncate font-mono-tabular text-sm font-bold text-[#2563EB]">
+                    <p className="text-xs font-semibold text-[#6B7280]">Địa chỉ Hotspot</p>
+                    <p className="mt-0.5 truncate font-mono-tabular text-sm font-bold text-[#1C2026]">
                       {primaryHotspotUrl}
                     </p>
                   </div>
@@ -820,18 +874,22 @@ export function HotspotLobby({
                     <button
                       type="button"
                       onClick={() => void handleCopy(primaryHotspotUrl)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#1C2026]/15 bg-white px-3 py-1.5 text-xs font-semibold text-[#1C2026] hover:bg-[#EAE5DA]"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-bold text-[#1C2026] shadow-xs transition-colors hover:bg-[#F3EFE6] whitespace-nowrap"
                     >
-                      {copiedUrl ? <Check className="h-3.5 w-3.5 text-[#059669]" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedUrl ? (
+                        <Check className="h-3.5 w-3.5 text-[#059669]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
                       <span>{copiedUrl ? 'Đã chép' : 'Sao chép'}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowQrModal(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1C2026] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#374151]"
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#1C2026] px-3 text-xs font-bold text-white shadow-xs transition-colors hover:bg-[#374151] whitespace-nowrap"
                     >
                       <QrCode className="h-3.5 w-3.5" />
-                      <span>Hiện QR</span>
+                      <span>QR</span>
                     </button>
                   </div>
                 </div>
@@ -842,20 +900,34 @@ export function HotspotLobby({
       </main>
 
       {showQrModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/60 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4] p-6 shadow-xl">
-            <h3 className="font-display text-lg font-bold text-[#1C2026]">
-              Quét Mã QR
-            </h3>
-            <div className="my-4 flex flex-col items-center gap-3 rounded-lg border border-[#1C2026]/10 bg-white p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/55 p-4 backdrop-blur-[2px]"
+          onClick={() => setShowQrModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-[#FAF8F4] p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-lg font-bold text-[#1C2026]">Quét mã QR</h3>
+              <button
+                type="button"
+                onClick={() => setShowQrModal(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#6B7280] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
+                aria-label="Đóng"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-4 flex flex-col items-center gap-3 rounded-2xl bg-white p-5 shadow-xs">
               <QrCodeSvg value={shareUrl} size={184} />
-              <p className="font-mono-tabular break-all text-center text-xs font-semibold text-[#1C2026]">
+              <p className="font-mono-tabular break-all text-center text-xs font-semibold text-[#4B5563]">
                 {shareUrl}
               </p>
             </div>
             {networkInfo && networkInfo.urls.length > 1 && (
-              <div className="mb-4 text-xs text-[#4B5563]">
-                <p className="font-semibold">Các IP khác trên máy chủ:</p>
+              <div className="mt-3 text-xs text-[#6B7280]">
+                <p className="font-semibold">Địa chỉ IP khác</p>
                 <div className="mt-1 flex flex-col gap-0.5 font-mono-tabular">
                   {networkInfo.urls.slice(0, 3).map((u) => (
                     <span key={u.url}>
@@ -868,7 +940,7 @@ export function HotspotLobby({
             <button
               type="button"
               onClick={() => setShowQrModal(false)}
-              className="w-full rounded-lg bg-[#1C2026] py-2.5 text-sm font-bold text-white hover:bg-[#374151]"
+              className="mt-5 h-11 w-full rounded-xl bg-[#1C2026] text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#2F353F]"
             >
               Đóng
             </button>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Check, X } from 'lucide-react';
 import { AVATAR_LIST } from '../shared/gameTypes.ts';
 import type { AvatarId } from '../shared/gameTypes.ts';
 import { PlayerAvatar } from './PlayerAvatar.tsx';
@@ -26,20 +27,33 @@ export function WelcomeModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/65 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/55 p-3 backdrop-blur-[2px] sm:p-5"
+      onClick={onClose}
+    >
       <form
         onSubmit={handleSubmit}
-        className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4] p-4 shadow-xl sm:p-6"
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[92dvh] w-full max-w-md flex-col overflow-y-auto rounded-2xl bg-[#FAF8F4] p-5 shadow-2xl sm:p-6"
       >
-        <div className="flex items-center gap-3.5">
-          <PlayerAvatar avatarId={avatarId} size={52} className="shrink-0" />
-          <h2 className="font-display text-2xl font-bold text-[#1C2026]">
-            Chào Mừng Tân Thủ
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-display text-xl font-bold text-[#1C2026] sm:text-2xl">
+            {onClose ? 'Hồ sơ của bạn' : 'Chào mừng'}
           </h2>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#6B7280] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
+              aria-label="Đóng"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          )}
         </div>
 
-        <label className="mt-5 block text-xs font-semibold text-[#4B5563]">
-          Tên hiển thị
+        <div className="mt-4 flex flex-col items-center gap-3 rounded-2xl bg-[#F0ECE2] px-4 py-5">
+          <PlayerAvatar avatarId={avatarId} size={68} className="shadow-sm" />
           <input
             type="text"
             autoFocus
@@ -47,13 +61,14 @@ export function WelcomeModal({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Nhập tên của bạn..."
-            className="mt-1.5 w-full rounded-lg border border-[#1C2026]/20 bg-white px-3.5 py-2.5 text-sm font-semibold text-[#1C2026] focus:border-[#D93829] focus:outline-none"
+            aria-label="Tên hiển thị"
+            className="w-full max-w-[240px] border-b-2 border-[#1C2026]/15 bg-transparent pb-1.5 text-center font-display text-lg font-bold text-[#1C2026] placeholder:font-normal placeholder:text-[#9CA3AF] focus:border-[#D93829] focus:outline-none"
           />
-        </label>
+        </div>
 
         <div className="mt-5">
-          <p className="text-xs font-semibold text-[#4B5563]">Chọn ảnh đại diện</p>
-          <div className="mt-2 grid grid-cols-3 gap-2.5">
+          <p className="text-xs font-semibold text-[#6B7280]">Ảnh đại diện</p>
+          <div className="mt-2.5 grid grid-cols-3 gap-2.5">
             {AVATAR_LIST.map((av) => {
               const selected = av.id === avatarId;
               return (
@@ -61,14 +76,19 @@ export function WelcomeModal({
                   key={av.id}
                   type="button"
                   onClick={() => setAvatarId(av.id)}
-                  className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 transition-colors ${
+                  className={`relative flex flex-col items-center gap-1.5 rounded-2xl p-3 transition-all ${
                     selected
-                      ? 'border-[#D93829] bg-[#FEF2F2]'
-                      : 'border-[#1C2026]/12 bg-white hover:bg-[#F4F1EA]'
+                      ? 'bg-white shadow-md ring-2 ring-[#D93829]'
+                      : 'bg-white/75 shadow-sm hover:bg-white'
                   }`}
                 >
-                  <PlayerAvatar avatarId={av.id} size={42} />
-                  <span className="text-xs font-semibold text-[#1C2026]">{av.label}</span>
+                  {selected && (
+                    <span className="absolute top-2 right-2 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#D93829] text-white">
+                      <Check className="h-3 w-3 stroke-[3]" />
+                    </span>
+                  )}
+                  <PlayerAvatar avatarId={av.id} size={46} />
+                  <span className="text-xs font-bold text-[#1C2026]">{av.label}</span>
                 </button>
               );
             })}
@@ -80,16 +100,16 @@ export function WelcomeModal({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 rounded-lg border border-[#1C2026]/15 bg-white py-2.5 text-sm font-semibold text-[#1C2026] hover:bg-[#EAE5DA]"
+              className="h-11 rounded-xl px-5 text-sm font-semibold text-[#6B7280] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
             >
-              Đóng
+              Hủy
             </button>
           )}
           <button
             type="submit"
-            className="flex-1 rounded-lg bg-[#D93829] py-2.5 text-sm font-bold text-white hover:bg-[#B91C1C] transition-colors"
+            className="h-11 flex-1 rounded-xl bg-[#D93829] text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#B91C1C]"
           >
-            Vào Game
+            {onClose ? 'Lưu' : 'Vào game'}
           </button>
         </div>
       </form>

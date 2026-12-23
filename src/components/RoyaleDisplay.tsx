@@ -9,7 +9,7 @@
  * MUST be tested on a real Samsung Smart TV before release.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Monitor, ArrowLeft, Crown, Wifi, WifiOff } from 'lucide-react';
+import { Monitor, ArrowLeft, Crown, Maximize2, Minimize2, Wifi, WifiOff } from 'lucide-react';
 import type {
   ClientInputState,
   ClientMessage,
@@ -20,8 +20,10 @@ import type {
 } from '../shared/gameTypes.ts';
 import { GAME_MODE_LABELS, TANK_PALETTES } from '../shared/gameTypes.ts';
 import { TankCanvas } from './TankCanvas.tsx';
+import { ThroneIntroOverlay } from './ThroneIntroOverlay.tsx';
 import { QrCodeSvg } from './QrCodeSvg.tsx';
 import { SnapshotBuffer } from '../net/snapshotBuffer.ts';
+import { useFullscreenState } from '../utils/fullscreen.ts';
 
 const DISPLAY_TOKEN_STORAGE_KEY = 'mr_thank_royale_display_token';
 
@@ -59,6 +61,21 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
   const reconnectTimerRef = useRef<number | null>(null);
   const disposedRef = useRef(false);
   const roomClosedRef = useRef(false);
+  const [showThroneIntro, setShowThroneIntro] = useState(false);
+  const lastShownThroneKeyRef = useRef<string>('');
+  const {
+    isFullscreen,
+    isSupported: fullscreenSupported,
+    toggleFullscreen,
+  } = useFullscreenState();
+
+  useEffect(() => {
+    const active = Boolean(room && (phase === 'PLAYING' || phase === 'ROUND_END'));
+    document.documentElement.classList.toggle('in-match-active', active);
+    return () => {
+      document.documentElement.classList.remove('in-match-active');
+    };
+  }, [room, phase]);
 
   const saveDisplayToken = useCallback((token: string) => {
     tokenRef.current = token;
@@ -268,6 +285,8 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
       ws.close();
     }
     wsRef.current = null;
+    lastShownThroneKeyRef.current = '';
+    setShowThroneIntro(false);
     onExit();
   };
 
@@ -292,6 +311,20 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
       ? Math.max(0, Math.ceil((room.royaleDisplayClosesAt - nowMs) / 1000))
       : null;
 
+  useEffect(() => {
+    if (phase !== 'PLAYING' || !hudWorld || hudWorld.maze.theme !== 'throne') {
+      if (showThroneIntro) {
+        setShowThroneIntro(false);
+      }
+      return;
+    }
+    const key = `${room?.code ?? ''}_${hudWorld.roundNumber}_${hudWorld.throneTankId ?? 'king'}`;
+    if (lastShownThroneKeyRef.current !== key) {
+      lastShownThroneKeyRef.current = key;
+      setShowThroneIntro(true);
+    }
+  }, [phase, hudWorld, room?.code, showThroneIntro]);
+
   const rankedTanks = hudWorld
     ? [...hudWorld.tanks].sort((a, b) => b.score - a.score)
     : [];
@@ -309,39 +342,55 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
           snapshotBufferRef={snapshotBufferRef}
         />
 
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between p-3 sm:p-5">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4]/92 px-3 py-1.5 shadow-sm">
-            <Monitor className="h-4 w-4 text-[#D93829]" />
-            <span className="font-mono-tabular text-sm font-bold text-[#1C2026]">
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-3 sm:p-5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-[#FAF8F4]/92 px-3.5 py-2 shadow-sm backdrop-blur-xs">
+            <span className="inline-flex items-center gap-1.5 font-mono-tabular text-sm font-bold text-[#1C2026]">
+              <Monitor className="h-4 w-4 text-[#D93829]" />
               #{room.code}
             </span>
             {hudWorld?.tanks.slice(0, 10).map((t) => (
               <span
                 key={t.id}
-                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono-tabular text-xs font-bold ${
-                  t.disabled ? 'opacity-50' : ''
+                className={`inline-flex items-center gap-1.5 font-mono-tabular text-xs font-bold text-[#1C2026] sm:text-sm ${
+                  t.disabled ? 'opacity-45' : ''
                 }`}
-                style={{
-                  backgroundColor: `${TANK_PALETTES[t.color]?.body ?? '#1C2026'}1A`,
-                  color: TANK_PALETTES[t.color]?.body ?? '#1C2026',
-                }}
               >
-                {t.name}: {t.score}
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: TANK_PALETTES[t.color]?.body ?? '#1C2026' }}
+                />
+                <span>{t.name}</span>
+                <span className="text-[#6B7280]">{t.score}</span>
               </span>
             ))}
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-2">
+          <div className="pointer-events-auto flex shrink-0 items-center gap-2">
             {status !== 'connected' && (
-              <span className="inline-flex items-center gap-1 rounded-lg bg-[#D97706] px-2.5 py-1 text-xs font-bold text-white">
+              <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#D97706] px-3 py-1.5 text-xs font-bold text-white shadow-sm whitespace-nowrap">
                 <WifiOff className="h-3.5 w-3.5" />
-                <span>Đang kết nối lại...</span>
+                <span>Đang nối lại...</span>
               </span>
+            )}
+            {fullscreenSupported && (
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF8F4]/95 text-[#1C2026] shadow-sm transition-colors hover:bg-white"
+                aria-label={isFullscreen ? 'Thu nhỏ màn hình' : 'Toàn màn hình'}
+                title={isFullscreen ? 'Thu nhỏ màn hình' : 'Toàn màn hình'}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-4 w-4" />
+                ) : (
+                  <Maximize2 className="h-4 w-4" />
+                )}
+              </button>
             )}
             <button
               type="button"
               onClick={handleExit}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1C2026]/20 bg-[#FAF8F4]/95 px-3 py-1.5 text-xs font-bold text-[#1C2026] hover:bg-white"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#FAF8F4]/95 px-3 text-xs font-bold text-[#1C2026] shadow-sm transition-colors hover:bg-white whitespace-nowrap"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Thoát</span>
@@ -351,7 +400,7 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
 
         {phase === 'ROUND_END' && hudWorld && (
           <div className="pointer-events-none absolute inset-x-0 top-20 z-20 flex justify-center px-4">
-            <div className="rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4]/95 px-6 py-3 shadow-lg">
+            <div className="rounded-2xl bg-[#FAF8F4]/95 px-6 py-3 shadow-lg backdrop-blur-xs">
               <p className="font-display text-lg font-bold text-[#1C2026]">
                 {hudWorld.roundWinnerName
                   ? `${hudWorld.roundWinnerName} thắng hiệp ${hudWorld.roundNumber}!`
@@ -360,6 +409,14 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
             </div>
           </div>
         )}
+        {showThroneIntro &&
+          phase === 'PLAYING' &&
+          hudWorld?.maze.theme === 'throne' && (
+            <ThroneIntroOverlay
+              world={hudWorld}
+              onDone={() => setShowThroneIntro(false)}
+            />
+          )}
       </div>
     );
   }
@@ -367,16 +424,22 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
   // Minimal Results screen (ranking only per D28)
   if (room && phase === 'MATCH_END') {
     return (
-      <div className="flex min-h-dvh w-full flex-col items-center justify-center bg-[#EAE5DA] p-6 text-[#1C2026]">
-        <div className="w-full max-w-lg rounded-2xl border border-[#1C2026]/15 bg-[#FAF8F4] p-6 shadow-xl">
-          <div className="flex items-center justify-between">
-            <h1 className="font-display text-2xl font-bold">Kết quả · Phòng #{room.code}</h1>
+      <div className="flex min-h-dvh w-full flex-col items-center justify-center bg-[#EAE5DA] p-4 text-[#1C2026] sm:p-6">
+        <div className="w-full max-w-lg rounded-2xl bg-[#FAF8F4] p-6 shadow-2xl sm:p-7">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h1 className="font-display text-2xl font-bold">Kết quả</h1>
+              <p className="font-mono-tabular text-xs font-semibold text-[#6B7280]">
+                Phòng #{room.code}
+              </p>
+            </div>
             <button
               type="button"
               onClick={handleExit}
-              className="rounded-lg border border-[#1C2026]/20 px-3 py-1.5 text-xs font-bold hover:bg-white"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-bold text-[#6B7280] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
             >
-              Thoát
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Thoát</span>
             </button>
           </div>
 
@@ -384,58 +447,78 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
             {rankedTanks.map((t, idx) => (
               <li
                 key={t.id}
-                className="flex items-center justify-between rounded-xl border border-[#1C2026]/10 bg-white px-4 py-2.5"
+                className={`flex items-center justify-between rounded-2xl px-4 py-3 ${
+                  idx === 0 ? 'bg-white shadow-md ring-2 ring-[#FACC15]' : 'bg-white/85 shadow-sm'
+                }`}
               >
-                <div className="flex items-center gap-3">
-                  <span className="font-mono-tabular text-base font-bold text-[#6B7280]">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className={`w-6 font-mono-tabular text-base font-bold ${
+                      idx === 0 ? 'text-[#B45309]' : 'text-[#6B7280]'
+                    }`}
+                  >
                     #{idx + 1}
                   </span>
                   <span
-                    className="h-3.5 w-3.5 rounded-full"
+                    className="h-3.5 w-3.5 shrink-0 rounded-full"
                     style={{ backgroundColor: TANK_PALETTES[t.color]?.body ?? '#1C2026' }}
                   />
-                  <span className="font-display font-bold">{t.name}</span>
+                  <span className="truncate font-display text-base font-bold">{t.name}</span>
+                  {idx === 0 && <Crown className="h-4 w-4 shrink-0 text-[#D97706]" />}
                 </div>
-                <span className="font-mono-tabular text-lg font-bold">{t.score}</span>
+                <span className="font-mono-tabular text-lg font-bold text-[#1C2026]">
+                  {t.score}
+                </span>
               </li>
             ))}
           </ol>
 
-          <p className="mt-5 text-center text-xs font-medium text-[#6B7280]">
-            Đang chờ chủ phòng bấm tái đấu trên điện thoại...
+          <p className="mt-6 text-center text-xs font-medium text-[#6B7280]">
+            Chờ chủ phòng bấm tái đấu trên điện thoại
           </p>
         </div>
       </div>
     );
   }
 
+  const scaleLabel =
+    room?.mazeScale === 'compact'
+      ? 'Nhỏ'
+      : room?.mazeScale === 'large'
+        ? 'Lớn'
+        : 'Vừa';
+
   // Minimal Waiting Room / Error screen
   return (
     <div className="flex min-h-dvh w-full flex-col items-center justify-center bg-[#EAE5DA] p-4 text-[#1C2026] sm:p-8">
-      <div className="w-full max-w-3xl rounded-2xl border border-[#1C2026]/15 bg-[#FAF8F4] p-5 shadow-xl sm:p-8">
+      <div className="w-full max-w-3xl rounded-2xl bg-[#FAF8F4] p-5 shadow-2xl sm:p-8">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Monitor className="h-6 w-6 text-[#D93829]" />
-            <h1 className="font-display text-xl font-bold sm:text-2xl">Royale · Màn hình hiển thị</h1>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Monitor className="h-6 w-6 shrink-0 text-[#D93829]" />
+            <h1 className="truncate font-display text-xl font-bold sm:text-2xl">
+              Royale · Màn hình
+            </h1>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-lg bg-[#1C2026]/8 px-2.5 py-1 text-xs font-bold">
+          <div className="flex shrink-0 items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4B5563] whitespace-nowrap">
               {status === 'connected' ? (
                 <>
                   <Wifi className="h-3.5 w-3.5 text-[#059669]" />
-                  <span>Đã kết nối</span>
+                  <span className="hidden sm:inline">Đã kết nối</span>
                 </>
               ) : (
                 <>
                   <WifiOff className="h-3.5 w-3.5 text-[#D97706]" />
-                  <span>{status === 'closed' ? 'Đã đóng' : 'Đang kết nối'}</span>
+                  <span className="hidden sm:inline">
+                    {status === 'closed' ? 'Đã đóng' : 'Đang nối'}
+                  </span>
                 </>
               )}
             </span>
             <button
               type="button"
               onClick={handleExit}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1C2026]/20 bg-white px-3 py-1.5 text-xs font-bold hover:bg-[#EAE5DA]"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-white px-3 text-xs font-bold text-[#1C2026] shadow-sm transition-colors hover:bg-[#EAE5DA] whitespace-nowrap"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Thoát</span>
@@ -444,12 +527,12 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
         </div>
 
         {errorMsg && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D93829]/30 bg-[#D93829]/10 px-4 py-2.5 text-xs font-semibold text-[#991B1B]">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#FEF2F2] px-4 py-3 text-xs font-semibold text-[#991B1B]">
             <span>{errorMsg}</span>
             <button
               type="button"
               onClick={handleCreateFreshRoom}
-              className="rounded-lg bg-[#D93829] px-3 py-1 text-xs font-bold text-white"
+              className="rounded-xl bg-[#D93829] px-3.5 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#B91C1C]"
             >
               Tạo phòng mới
             </button>
@@ -458,69 +541,66 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
 
         {room ? (
           <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-[auto_1fr]">
-            <div className="flex flex-col items-center justify-center rounded-xl border border-[#1C2026]/10 bg-white p-5">
-              <p className="text-xs font-bold tracking-wider text-[#6B7280] uppercase">Mã phòng</p>
-              <p className="mt-1 font-mono-tabular text-4xl font-bold tracking-widest text-[#1C2026]">
+            <div className="flex flex-col items-center justify-center rounded-2xl bg-white p-5 shadow-sm">
+              <p className="text-xs font-semibold text-[#6B7280]">Mã phòng</p>
+              <p className="mt-0.5 font-mono-tabular text-4xl font-bold tracking-widest text-[#1C2026]">
                 {room.code}
               </p>
-              <div className="mt-4 rounded-xl border border-[#1C2026]/10 bg-white p-2">
+              <div className="mt-4">
                 <QrCodeSvg value={joinUrl} size={172} />
               </div>
-              <p className="mt-2 max-w-[210px] break-all text-center text-[11px] text-[#6B7280]">
+              <p className="mt-2.5 max-w-[210px] break-all text-center font-mono-tabular text-[11px] text-[#6B7280]">
                 {joinUrl}
               </p>
             </div>
 
-            <div className="flex flex-col justify-between gap-4">
+            <div className="flex flex-col justify-between gap-5">
               <div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-display text-base font-bold">
-                    Người chơi ({room.players.length}/{room.maxPlayers || 10})
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="font-display text-lg font-bold">
+                    Người chơi · {room.players.length}/{room.maxPlayers || 10}
                   </h2>
                   <span className="text-xs font-medium text-[#6B7280]">
                     {GAME_MODE_LABELS[room.gameMode] ?? room.gameMode} · Đích{' '}
-                    {room.targetScore} điểm · Map {room.mazeScale ?? 'standard'}
+                    {room.targetScore} · {scaleLabel}
                   </span>
                 </div>
 
                 {room.players.length === 0 ? (
-                  <p className="mt-4 rounded-xl border border-dashed border-[#1C2026]/20 bg-white/60 p-4 text-sm text-[#6B7280]">
-                    Quét mã QR hoặc nhập mã <strong>{room.code}</strong> trên điện thoại để tham gia.
-                    Người vào đầu tiên sẽ là Chủ phòng.
+                  <div className="mt-4 rounded-2xl bg-[#F0ECE2] p-5 text-sm text-[#4B5563]">
+                    Quét mã QR hoặc nhập <strong className="font-mono-tabular text-[#1C2026]">{room.code}</strong> trên điện thoại để vào phòng. Người đầu tiên sẽ làm chủ phòng.
                     {closeCountdownSec !== null && (
-                      <span className="mt-1 block font-mono-tabular text-xs font-bold text-[#D97706]">
-                        Phòng tự đóng sau {Math.floor(closeCountdownSec / 60)}:
-                        {String(closeCountdownSec % 60).padStart(2, '0')} nếu chưa có người chơi.
+                      <span className="mt-2 block font-mono-tabular text-xs font-semibold text-[#B45309]">
+                        Tự đóng sau {Math.floor(closeCountdownSec / 60)}:
+                        {String(closeCountdownSec % 60).padStart(2, '0')} nếu chưa có người chơi
                       </span>
                     )}
-                  </p>
+                  </div>
                 ) : (
-                  <ul className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <ul className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {room.players.map((p) => (
                       <li
                         key={p.id}
-                        className={`flex items-center justify-between rounded-xl border border-[#1C2026]/10 bg-white px-3 py-2 text-sm ${
-                          p.connected ? '' : 'opacity-50'
+                        className={`flex items-center justify-between gap-2 rounded-2xl bg-white px-3.5 py-2.5 text-sm shadow-sm ${
+                          p.connected ? '' : 'opacity-45'
                         }`}
                       >
-                        <span className="flex items-center gap-2 font-semibold">
+                        <span className="flex min-w-0 items-center gap-2.5 font-semibold">
                           <span
-                            className="h-3 w-3 rounded-full"
+                            className="h-3 w-3 shrink-0 rounded-full"
                             style={{ backgroundColor: TANK_PALETTES[p.color]?.body ?? '#1C2026' }}
                           />
                           <span className="truncate">{p.name}</span>
                         </span>
-                        <span className="flex items-center gap-1 text-[11px] font-bold">
+                        <span className="flex shrink-0 items-center gap-2 text-xs font-semibold">
                           {p.isHost && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-[#FACC15]/25 px-1.5 py-0.5 text-[#92400E]">
-                              <Crown className="h-3 w-3" />
-                              Host
+                            <span className="inline-flex items-center gap-1 text-[#B45309]">
+                              <Crown className="h-3.5 w-3.5" />
+                              Chủ phòng
                             </span>
                           )}
                           {!p.connected && (
-                            <span className="rounded bg-[#6B7280]/15 px-1.5 py-0.5 text-[#4B5563]">
-                              Mất KN
-                            </span>
+                            <span className="text-[#6B7280]">Mất KN</span>
                           )}
                         </span>
                       </li>
@@ -529,13 +609,13 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
                 )}
               </div>
 
-              <p className="text-xs font-medium text-[#6B7280]">
-                Màn hình này chỉ hiển thị trận đấu (không điều khiển xe và không giữ quyền chủ phòng).
+              <p className="border-t border-[#1C2026]/8 pt-3 text-xs font-medium text-[#6B7280]">
+                Màn hình này chỉ hiển thị trận đấu. Điều khiển và bắt đầu trận trên điện thoại.
               </p>
             </div>
           </div>
         ) : (
-          <p className="mt-8 text-center text-sm font-medium text-[#6B7280]">
+          <p className="mt-10 text-center text-sm font-medium text-[#6B7280]">
             Đang tạo phòng Royale...
           </p>
         )}

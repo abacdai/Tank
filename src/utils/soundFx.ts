@@ -730,6 +730,26 @@ class SoundEffects {
     });
   }
 
+  public playThroneSlam(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Massive sub-bass impact slam + thunderous shockwave rumble
+    this.playTone(ctx, 'sine', 135, 34, now, 0.65, 0.32);
+    this.playTone(ctx, 'sawtooth', 92, 42, now, 0.5, 0.13);
+    this.playNoiseBurst(ctx, now, 0.42, 'lowpass', 1400, 140, 0.28, 1.1, 0.004);
+    // Secondary crown crash clang
+    this.playTone(ctx, 'triangle', 980, 320, now + 0.38, 0.24, 0.14);
+    this.playNoiseBurst(ctx, now + 0.38, 0.18, 'bandpass', 2400, 820, 0.18, 2.2, 0.003);
+    // Booming regal brassy power chord (D minor / fifths energy)
+    const fanfare = [146.83, 220.0, 293.66, 440.0, 587.33];
+    fanfare.forEach((freq, idx) => {
+      this.playTone(ctx, 'sawtooth', freq * 0.99, freq, now + 0.16 + idx * 0.04, 0.72, 0.055);
+      this.playTone(ctx, 'triangle', freq, freq, now + 0.16 + idx * 0.04, 0.76, 0.065);
+    });
+  }
+
   public triggerEvents(events: GameEvent[]): void {
     for (const ev of events) {
       if (ev.type === 'shot') this.playShot(ev.skinId);

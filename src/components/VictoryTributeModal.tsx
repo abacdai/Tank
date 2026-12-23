@@ -149,7 +149,8 @@ export function VictoryTributeModal({
 }: VictoryTributeModalProps) {
   // Freeze match snapshot once so ongoing remote updates never reset or jitter the tribute arena
   const [matchWorld] = useState(world);
-  const [stage, setStage] = useState<'chase' | 'cutscene'>('chase');
+  const [stage, setStage] = useState<'intro' | 'chase' | 'cutscene'>('intro');
+  const [introProgress, setIntroProgress] = useState(0);
   const [remainingCount, setRemainingCount] = useState<number>(() =>
     Math.max(0, matchWorld.tanks.length - 1)
   );
@@ -189,12 +190,33 @@ export function VictoryTributeModal({
     !!winnerTank &&
     (isLocalMulti ? !winnerTank.isBot : winnerTank.id === (localTankId ?? winnerTank.id));
 
-  // If no losers exist, skip directly to cutscene
+  // Intro beat: clearly announce the winner, why the match ended, and transition into Map Tri An
   useEffect(() => {
-    if (!winnerTank || loserTanks.length === 0) {
+    if (stage !== 'intro') return;
+    if (!winnerTank) {
       setStage('cutscene');
+      return;
     }
-  }, [winnerTank, loserTanks.length]);
+
+    const INTRO_DURATION_MS = 3800;
+    const startMs = performance.now();
+    soundFx.playRoundWin();
+
+    let timerId = 0;
+    const tickProgress = () => {
+      const elapsed = performance.now() - startMs;
+      const pct = Math.min(1, elapsed / INTRO_DURATION_MS);
+      setIntroProgress(pct);
+      if (pct >= 1) {
+        setStage(loserTanks.length === 0 ? 'cutscene' : 'chase');
+        return;
+      }
+      timerId = window.setTimeout(tickProgress, 40);
+    };
+    timerId = window.setTimeout(tickProgress, 40);
+
+    return () => window.clearTimeout(timerId);
+  }, [stage, winnerTank, loserTanks.length]);
 
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
@@ -239,6 +261,147 @@ export function VictoryTributeModal({
     if (!ctx) return;
 
     const maze = createOpenTributeMaze();
+
+    if (stage === 'intro') {
+      const INTRO_W = 640;
+      const INTRO_H = 260;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(INTRO_W * dpr);
+      canvas.height = Math.floor(INTRO_H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const sparks = Array.from({ length: 34 }, (_, i) => {
+        const angle = (i / 34) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+        const speed = 75 + Math.random() * 145;
+        return {
+          x: INTRO_W / 2,
+          y: INTRO_H * 0.56,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 40,
+          size: 3 + Math.random() * 4.5,
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 8,
+          color: ['#FACC15', '#FEF08A', '#FB923C', '#EF4444', '#FFFFFF'][i % 5],
+        };
+      });
+
+      const startMs = performance.now();
+      let lastMs = startMs;
+      let rafId = 0;
+
+      const renderIntro = (now: number) => {
+        rafId = requestAnimationFrame(renderIntro);
+        const dt = Math.min(Math.max((now - lastMs) / 1000, 0.001), 0.05);
+        lastMs = now;
+        const t = (now - startMs) / 1000;
+
+        ctx.clearRect(0, 0, INTRO_W, INTRO_H);
+
+        // Warm golden spotlight bloom
+        const glowAlpha = Math.min(1, t / 0.45);
+        const glow = ctx.createRadialGradient(
+          INTRO_W / 2,
+          INTRO_H * 0.58,
+          12,
+          INTRO_W / 2,
+          INTRO_H * 0.58,
+          230
+        );
+        glow.addColorStop(0, `rgba(250, 204, 21, ${0.34 * glowAlpha})`);
+        glow.addColorStop(0.55, `rgba(245, 158, 11, ${0.12 * glowAlpha})`);
+        glow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, INTRO_W, INTRO_H);
+
+        // Rotating sunburst rays
+        ctx.save();
+        ctx.translate(INTRO_W / 2, INTRO_H * 0.58);
+        ctx.rotate(t * 0.28);
+        ctx.globalAlpha = 0.22 * glowAlpha;
+        for (let r = 0; r < 10; r += 1) {
+          ctx.rotate((Math.PI * 2) / 10);
+          ctx.fillStyle = '#FACC15';
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(-18, -220);
+          ctx.lineTo(18, -220);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+
+        // Expanding shockwave ring on arrival
+        if (t < 1.15) {
+          const ringP = Math.min(1, t / 1.0);
+          const ease = 1 - Math.pow(1 - ringP, 3);
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(INTRO_W / 2, INTRO_H * 0.58, 28 + ease * 150, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(254, 240, 138, ${(1 - ringP) * 0.75})`;
+          ctx.lineWidth = 4 * (1 - ringP * 0.7);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Winning tank drives smoothly onto center stage
+        const tankP = Math.min(1, t / 0.55);
+        const tankEase = 1 - Math.pow(1 - tankP, 3);
+        const tankX = INTRO_W * 0.12 + (INTRO_W * 0.38) * tankEase;
+        const tankY = INTRO_H * 0.6 + Math.sin(t * 2.8) * (tankP >= 1 ? 2.5 : 0);
+        const winPal = TANK_PALETTES[winnerTank.color];
+
+        // Ground shadow
+        ctx.save();
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+        ctx.beginPath();
+        ctx.ellipse(tankX, tankY + 34, 58, 13, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        ctx.save();
+        ctx.translate(tankX, tankY);
+        ctx.scale(2.05, 2.05);
+        ctx.rotate(tankP >= 1 ? Math.sin(t * 1.4) * 0.1 : 0);
+        drawTankVehicle(ctx, winnerTank.skinId ?? 'classic', winPal, 0, null, t);
+        ctx.restore();
+
+        // Crown drops with a crisp spring bounce after tank settles
+        if (t > 0.32) {
+          const ct = Math.min(1, (t - 0.32) / 0.62);
+          // Smooth overshoot bounce easing
+          const c1 = 1.70158;
+          const c3 = c1 + 1;
+          const bounce = 1 + c3 * Math.pow(ct - 1, 3) + c1 * Math.pow(ct - 1, 2);
+          const crownY = tankY - 120 + 68 * bounce;
+          ctx.save();
+          drawRoyalCrown(ctx, tankX, crownY, 1.38, t);
+          ctx.restore();
+        }
+
+        // Confetti burst emitted once crown lands
+        if (t > 0.55) {
+          for (const s of sparks) {
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            s.vy += 190 * dt;
+            s.vx *= 0.985;
+            s.rot += s.vRot * dt;
+            const alpha = Math.max(0, 1 - (t - 0.55) / 2.6);
+            if (alpha <= 0) continue;
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.translate(s.x, s.y);
+            ctx.rotate(s.rot);
+            ctx.fillStyle = s.color;
+            ctx.fillRect(-s.size / 2, -s.size / 3, s.size, s.size * 0.66);
+            ctx.restore();
+          }
+        }
+      };
+
+      rafId = requestAnimationFrame(renderIntro);
+      return () => cancelAnimationFrame(rafId);
+    }
 
     if (stage === 'chase') {
       const winnerId = winnerTank.id;
@@ -871,6 +1034,96 @@ export function VictoryTributeModal({
     rafId = requestAnimationFrame(renderCutscene);
     return () => cancelAnimationFrame(rafId);
   }, [stage, matchWorld, winnerTank, loserTanks, isLocalMulti, localTankId, showTouchControls]);
+
+  if (stage === 'intro') {
+    const isTeamWin =
+      matchWorld.matchWinnerId === 'red' || matchWorld.matchWinnerId === 'blue';
+    const winningScore = isTeamWin
+      ? matchWorld.teamScores?.[matchWorld.matchWinnerId === 'red' ? 'red' : 'blue'] ??
+        winnerTank?.score ??
+        0
+      : winnerTank?.score ?? 0;
+    const winName = matchWorld.matchWinnerName ?? winnerTank?.name ?? 'Người chiến thắng';
+    const sortedRanks = [...matchWorld.tanks].sort((a, b) => b.score - a.score);
+    const showTransitionCue = introProgress > 0.34;
+
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#1C120B]/88 p-4 backdrop-blur-[5px]">
+        <div className="flex w-full max-w-xl flex-col items-center overflow-hidden rounded-3xl border border-[#F59E0B]/40 bg-[#2C1810]/95 px-5 pt-6 pb-5 text-center shadow-2xl sm:px-8 sm:pt-7">
+          <p className="font-display text-xs font-bold tracking-[0.18em] text-[#FACC15] uppercase">
+            Trận đấu kết thúc
+          </p>
+
+          <h2 className="mt-1 font-display text-2xl font-bold leading-tight text-[#FEF3C7] sm:text-4xl">
+            {winName} chiến thắng!
+          </h2>
+
+          <p className="mt-1.5 font-mono-tabular text-sm font-semibold text-[#FDE68A]/90">
+            Đạt {winningScore} / {matchWorld.config.targetScore} điểm
+          </p>
+
+          <canvas
+            ref={canvasRef}
+            className="mt-1 h-[190px] w-full max-w-[460px] object-contain sm:h-[220px]"
+          />
+
+          {/* Compact final ranking strip so everyone sees how the match ended */}
+          <div className="mt-1 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-[#FEF3C7]/90">
+            {sortedRanks.map((t, idx) => (
+              <span key={t.id} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span className="font-mono-tabular font-bold text-[#FACC15]">
+                  #{idx + 1}
+                </span>
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: TANK_PALETTES[t.color]?.body ?? '#FAF8F4' }}
+                />
+                <span className="max-w-[92px] truncate font-semibold">{t.name}</span>
+                <span className="font-mono-tabular text-[#FDE68A]/80">{t.score}</span>
+              </span>
+            ))}
+          </div>
+
+          {/* Explains WHY the game transitions to Map Tri An */}
+          <div
+            className={`mt-5 w-full border-t border-[#F59E0B]/25 pt-4 transition-all duration-500 ${
+              showTransitionCue
+                ? 'translate-y-0 opacity-100'
+                : 'translate-y-2 opacity-0'
+            }`}
+          >
+            <div className="inline-flex items-center gap-2 font-display text-sm font-bold text-[#FEF08A] sm:text-base">
+              <Trophy className="h-4 w-4 text-[#FACC15]" />
+              <span>Chuyển sang Màn Tri Ân</span>
+            </div>
+            <p className="mt-1 text-xs font-medium text-[#FEF3C7]/80">
+              {loserTanks.length > 0
+                ? `${winName} đeo vương miện đuổi bắn · Các xe còn lại chạy né đạn`
+                : 'Chúc mừng nhà vô địch!'}
+            </p>
+          </div>
+
+          {/* Progress bar + skip button */}
+          <div className="mt-4 flex w-full items-center gap-3">
+            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/15">
+              <div
+                className="h-full rounded-full bg-[#FACC15] transition-[width] duration-75 ease-linear"
+                style={{ width: `${Math.round(introProgress * 100)}%` }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => setStage(loserTanks.length === 0 ? 'cutscene' : 'chase')}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#FAF8F4] px-3 py-1.5 text-xs font-bold text-[#1C2026] transition-colors hover:bg-white"
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+              <span>Vào ngay</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (stage === 'chase') {
     return (

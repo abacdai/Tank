@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Gamepad2,
+  Maximize2,
+  Minimize2,
   Monitor,
   Palette,
   Pause,
@@ -19,6 +21,7 @@ import type {
   ClientInputState,
   ClientMessage,
   GameEvent,
+  GameModeId,
   GameWorldState,
   LocalDiscoveryPeer,
   MatchConfig,
@@ -40,11 +43,13 @@ import {
   LocalMultiModal,
   type LocalMultiPlayerConfig,
 } from './components/LocalMultiModal.tsx';
+import { SoloBotModal } from './components/SoloBotModal.tsx';
 import { PlayerAvatar } from './components/PlayerAvatar.tsx';
 import { SkinShopModal } from './components/SkinShopModal.tsx';
 import { TankCanvas, type NetCanvasStats } from './components/TankCanvas.tsx';
 import { MrThankLogo } from './components/TankIcon.tsx';
 import { TankSkinBadge } from './components/TankSkinBadge.tsx';
+import { ThroneIntroOverlay } from './components/ThroneIntroOverlay.tsx';
 import { TouchControls } from './components/TouchControls.tsx';
 import { VictoryTributeModal } from './components/VictoryTributeModal.tsx';
 import { WelcomeModal } from './components/WelcomeModal.tsx';
@@ -54,6 +59,11 @@ import { SnapshotBuffer } from './net/snapshotBuffer.ts';
 import { TankPredictor } from './net/prediction.ts';
 import { NetImpairmentSimulator, getNetSimConfig } from './net/netSim.ts';
 import { soundFx } from './utils/soundFx.ts';
+import {
+  enterGameFullscreen,
+  exitGameFullscreen,
+  useFullscreenState,
+} from './utils/fullscreen.ts';
 
 import { RoyaleDisplay } from './components/RoyaleDisplay.tsx';
 import { RoyaleController } from './components/RoyaleController.tsx';
@@ -78,6 +88,9 @@ export default function App() {
   const [royaleRoute, setRoyaleRoute] = useState<RoyaleRoute>('none');
   const [royaleJoinCode, setRoyaleJoinCode] = useState<string>('');
   const [soloBotCount, setSoloBotCount] = useState<number>(2);
+  const [soloGameMode, setSoloGameMode] = useState<GameModeId>('classic');
+  const [soloTargetScore, setSoloTargetScore] = useState<number>(5);
+  const [showSoloBotModal, setShowSoloBotModal] = useState(false);
   const [selectedMapTheme, setSelectedMapTheme] = useState<MazeThemeSelection>('random');
   const [mapSelectorUnlocked, setMapSelectorUnlocked] = useState(false);
   const [showMapSelector, setShowMapSelector] = useState(false);
@@ -86,8 +99,15 @@ export default function App() {
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(() => soundFx.isMuted());
   const [touchMode, setTouchMode] = useState(true);
+  const {
+    isFullscreen,
+    isSupported: fullscreenSupported,
+    toggleFullscreen,
+  } = useFullscreenState();
   const [showScoreHud, setShowScoreHud] = useState(false);
   const scoreHudTimerRef = useRef<number | null>(null);
+  const [showThroneIntro, setShowThroneIntro] = useState(false);
+  const lastShownThroneKeyRef = useRef<string>('');
   const prevRoundKeyRef = useRef<string>('');
   const prevScoreSigRef = useRef<string>('');
 
@@ -334,16 +354,18 @@ export default function App() {
     };
   }, []);
 
-  // Auto-lock hardware orientation to landscape when entering match, unlock when leaving
+  // Auto-lock hardware orientation to landscape, harden fullscreen against notification/chrome peeks when entering match
   useEffect(() => {
     const orientation = (window.screen as Screen & {
       orientation?: ScreenOrientation & { lock?: (o: string) => Promise<void>; unlock?: () => void };
     })?.orientation;
 
+    document.documentElement.classList.toggle('in-match-active', screen === 'PLAYING');
+
     if (screen === 'PLAYING') {
       const isCoarse = window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 900;
-      if (isCoarse && document.documentElement.requestFullscreen && !document.fullscreenElement) {
-        void document.documentElement.requestFullscreen().catch(() => {});
+      if (isCoarse) {
+        void enterGameFullscreen();
       }
       if (orientation?.lock) {
         void orientation.lock('landscape').catch(() => {});
@@ -356,10 +378,12 @@ export default function App() {
           // Ignore unsupported unlock
         }
       }
-      if (document.fullscreenElement && document.exitFullscreen) {
-        void document.exitFullscreen().catch(() => {});
-      }
+      void exitGameFullscreen();
     }
+
+    return () => {
+      document.documentElement.classList.remove('in-match-active');
+    };
   }, [screen]);
 
   const isAutoRotatedLandscape =
@@ -663,7 +687,7 @@ export default function App() {
 
   // Start Solo vs Bots
   const startSoloMatch = useCallback(
-    (botCount = soloBotCount) => {
+    (botCount = soloBotCount, modeOverride = soloGameMode, scoreOverride = soloTargetScore) => {
       const botPool: TankSkinId[] = [
         'batmobile',
         'f1',
@@ -676,11 +700,20 @@ export default function App() {
         'thor_thunder',
         'drift_jdm',
       ];
+      const isTeamMode = modeOverride === 'ctf' || modeOverride === 'tdm';
       const seeds = [
-        { id: 'p1', name: playerName.trim() || 'Bạn', avatarId, skinId, isBot: false },
+        {
+          id: 'p1',
+          name: playerName.trim() || 'Bạn',
+          team: isTeamMode ? ('red' as const) : undefined,
+          avatarId,
+          skinId,
+          isBot: false,
+        },
         ...Array.from({ length: botCount }, (_, idx) => ({
           id: `bot_${idx + 1}`,
           name: `Bot ${idx + 1}`,
+          team: isTeamMode ? ((idx % 2 === 1 ? 'red' : 'blue') as 'red' | 'blue') : undefined,
           skinId: botPool[(idx * 2 + Math.floor(Math.random() * 2)) % botPool.length],
           isBot: true,
           botDifficulty: (idx === 0 ? 'hard' : 'normal') as 'hard' | 'normal',
@@ -689,10 +722,11 @@ export default function App() {
       const world = createWorld(
         seeds,
         {
-          targetScore: 5,
+          targetScore: scoreOverride,
           powerUpsEnabled: true,
           friendlyFire: true,
           mazeScale: botCount >= 3 ? 'large' : 'standard',
+          gameMode: modeOverride,
           mapTheme: selectedMapTheme,
         },
         1
@@ -704,10 +738,13 @@ export default function App() {
       touchInputP2Ref.current = { ...EMPTY_INPUT };
       setHudWorld(world);
       setPlayMode('solo');
+      setShowSoloBotModal(false);
       setPaused(false);
+      lastShownThroneKeyRef.current = '';
+      setShowThroneIntro(false);
       setScreen('PLAYING');
     },
-    [soloBotCount, selectedMapTheme, playerName, avatarId, skinId]
+    [soloBotCount, soloGameMode, soloTargetScore, selectedMapTheme, playerName, avatarId, skinId]
   );
 
   // Start 2-4 Player Same-Device Match
@@ -748,6 +785,8 @@ export default function App() {
     setShowLocalMultiModal(false);
     setEditingLocalPlayerIdx(null);
     setPaused(false);
+    lastShownThroneKeyRef.current = '';
+    setShowThroneIntro(false);
     setScreen('PLAYING');
   }, [localPlayers, localPlayerCount, localMultiConfig, selectedMapTheme, avatarId]);
 
@@ -899,6 +938,8 @@ export default function App() {
           !showWelcome &&
           !showSkinShop &&
           !showLocalMultiModal &&
+          !showSoloBotModal &&
+          royaleRoute === 'none' &&
           editingLocalPlayerIdx === null &&
           (e.code === 'Enter' || e.code === 'Space')
         ) {
@@ -1041,6 +1082,8 @@ export default function App() {
     showWelcome,
     showSkinShop,
     showLocalMultiModal,
+    showSoloBotModal,
+    royaleRoute,
     editingLocalPlayerIdx,
     startSoloMatch,
     syncMergedInputs,
@@ -1089,11 +1132,15 @@ export default function App() {
       setPingMs(null);
     }
     setPaused(false);
+    lastShownThroneKeyRef.current = '';
+    setShowThroneIntro(false);
     initAttractWorld();
     setScreen('TITLE_MENU');
   }, [playMode, sendWs, initAttractWorld]);
 
   const returnToLobby = useCallback(() => {
+    lastShownThroneKeyRef.current = '';
+    setShowThroneIntro(false);
     if (playMode === 'lan') {
       sendWs({ type: 'room:leave' });
       setCurrentRoom(null);
@@ -1119,6 +1166,27 @@ export default function App() {
   const activeSkinMeta = TANK_SKINS.find((s) => s.id === skinId) ?? TANK_SKINS[0];
   const isLocalMultiTouch = playMode === 'duel2p' && localPlayerCount >= 2 && touchMode;
   const isCompactTopBar = isLocalMultiTouch;
+
+  // Trigger explosive Throne ("CÂN HẾT") intro animation once per Throne round
+  useEffect(() => {
+    if (screen !== 'PLAYING' || !hudWorld || hudWorld.phase !== 'PLAYING') {
+      if (showThroneIntro) {
+        setShowThroneIntro(false);
+      }
+      return;
+    }
+    if (hudWorld.maze.theme !== 'throne') {
+      if (showThroneIntro) {
+        setShowThroneIntro(false);
+      }
+      return;
+    }
+    const key = `${hudWorld.roundNumber}_${hudWorld.throneTankId ?? 'king'}_${playMode}`;
+    if (lastShownThroneKeyRef.current !== key) {
+      lastShownThroneKeyRef.current = key;
+      setShowThroneIntro(true);
+    }
+  }, [screen, hudWorld, playMode, showThroneIntro]);
 
   // Auto-hide minimal scoreboard: only show briefly at round start, when someone scores, and during ROUND_END
   useEffect(() => {
@@ -1283,92 +1351,87 @@ export default function App() {
                 <Pencil className="h-3.5 w-3.5 text-[#6B7280]" />
               </button>
 
-              <div className="mt-3.5 flex flex-col gap-2 sm:mt-5 sm:gap-3">
+              <div className="mt-5 flex flex-col gap-2.5 sm:mt-6 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => setScreen('HOTSPOT_LOBBY')}
-                  className="flex items-center gap-3 rounded-xl bg-[#D93829] px-4 py-2.5 text-left text-white shadow-sm transition-colors hover:bg-[#B91C1C] sm:px-5 sm:py-3.5"
+                  className="flex h-13 items-center justify-between gap-3 rounded-xl bg-[#D93829] px-5 text-left text-white shadow-sm transition-colors hover:bg-[#B91C1C] sm:h-14"
                 >
-                  <Wifi className="h-5 w-5 shrink-0" />
-                  <span className="font-display text-sm font-bold sm:text-base">
-                    Chơi Online / Local (Wi-Fi)
+                  <span className="flex items-center gap-3 whitespace-nowrap">
+                    <Wifi className="h-5 w-5 shrink-0" />
+                    <span className="font-display text-base font-bold">
+                      Online / Local
+                    </span>
+                  </span>
+                  <span className="text-xs font-medium text-white/80 whitespace-nowrap">
+                    Wi-Fi
                   </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setRoyaleRoute('picker')}
-                  className="flex items-center gap-3 rounded-xl bg-[#1C2026] px-4 py-2.5 text-left text-white shadow-sm transition-colors hover:bg-[#353941] sm:px-5 sm:py-3.5"
+                  className="flex h-13 items-center justify-between gap-3 rounded-xl bg-[#1C2026] px-5 text-left text-white shadow-sm transition-colors hover:bg-[#353941] sm:h-14"
                 >
-                  <Monitor className="h-5 w-5 shrink-0" />
-                  <span className="font-display text-sm font-bold sm:text-base">Royale (TV + Điện thoại)</span>
-                  <span className="ml-auto rounded-md bg-white/15 px-2 py-1 text-[10px] font-bold tracking-wide">Online</span>
+                  <span className="flex items-center gap-3 whitespace-nowrap">
+                    <Monitor className="h-5 w-5 shrink-0" />
+                    <span className="font-display text-base font-bold">
+                      Royale
+                    </span>
+                  </span>
+                  <span className="text-xs font-medium text-white/75 whitespace-nowrap">
+                    TV · Điện thoại
+                  </span>
                 </button>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => startSoloMatch(soloBotCount)}
-                    className="flex flex-1 items-center gap-2.5 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-3.5 py-2.5 text-left text-[#1C2026] transition-colors hover:bg-white sm:gap-3 sm:px-4 sm:py-3.5"
-                  >
+                <button
+                  type="button"
+                  onClick={() => setShowSoloBotModal(true)}
+                  className="flex h-13 items-center justify-between gap-3 rounded-xl bg-[#FAF8F4] px-5 text-left text-[#1C2026] shadow-sm transition-colors hover:bg-white sm:h-14"
+                >
+                  <span className="flex items-center gap-3 whitespace-nowrap">
                     <Bot className="h-5 w-5 shrink-0 text-[#2563EB]" />
-                    <span className="font-display text-sm font-bold">
+                    <span className="font-display text-base font-bold">
                       Đấu Với Bot
                     </span>
-                  </button>
-
-                  <div className="flex items-center rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] p-1">
-                    {[1, 2, 3].map((cnt) => (
-                      <button
-                        key={cnt}
-                        type="button"
-                        onClick={() => setSoloBotCount(cnt)}
-                        className={`rounded-lg px-2 py-1.5 font-mono-tabular text-xs font-bold transition-colors sm:px-2.5 sm:py-2 ${
-                          soloBotCount === cnt
-                            ? 'bg-[#1C2026] text-white'
-                            : 'text-[#4B5563] hover:text-[#1C2026]'
-                        }`}
-                      >
-                        {cnt}B
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                  </span>
+                  <span className="font-mono-tabular text-xs font-medium text-[#6B7280] whitespace-nowrap">
+                    {soloBotCount} bot
+                  </span>
+                </button>
 
                 <button
                   type="button"
                   onClick={() => setShowLocalMultiModal(true)}
-                  className="flex items-center gap-2.5 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-3.5 py-2.5 text-left text-[#1C2026] transition-colors hover:bg-white sm:gap-3 sm:px-4 sm:py-3.5"
+                  className="flex h-13 items-center justify-between gap-3 rounded-xl bg-[#FAF8F4] px-5 text-left text-[#1C2026] shadow-sm transition-colors hover:bg-white sm:h-14"
                 >
-                  <Users className="h-5 w-5 shrink-0 text-[#059669]" />
-                  <span className="font-display text-sm font-bold">
-                    Chơi Nhiều Người
+                  <span className="flex items-center gap-3 whitespace-nowrap">
+                    <Users className="h-5 w-5 shrink-0 text-[#059669]" />
+                    <span className="font-display text-base font-bold">
+                      Chơi Nhiều Người
+                    </span>
                   </span>
-                  <span className="ml-auto rounded-md bg-[#059669]/12 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#059669]">
-                    2–4P
+                  <span className="font-mono-tabular text-xs font-medium text-[#6B7280] whitespace-nowrap">
+                    2–4 người
                   </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setShowSkinShop(true)}
-                  className="flex items-center justify-between gap-2.5 rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-3.5 py-2.5 text-left text-[#1C2026] transition-colors hover:bg-white sm:gap-3 sm:px-4 sm:py-3"
+                  className="flex h-12 items-center justify-between gap-3 rounded-xl bg-[#FAF8F4]/90 px-5 text-left text-[#1C2026] shadow-sm transition-colors hover:bg-white"
                 >
-                  <span className="flex items-center gap-2.5 sm:gap-3">
+                  <span className="flex items-center gap-3 whitespace-nowrap">
                     <Palette className="h-5 w-5 shrink-0 text-[#D97706]" />
-                    <span className="font-display text-sm font-bold">
+                    <span className="font-display text-sm font-bold sm:text-base">
                       Cửa Hàng Skin
                     </span>
                   </span>
-                  <span className="max-w-[130px] truncate rounded-md bg-[#EAE5DA] px-2 py-0.5 text-xs font-semibold text-[#4B5563]">
+                  <span className="max-w-[140px] truncate text-xs font-medium text-[#6B7280]">
                     {activeSkinMeta.name}
                   </span>
                 </button>
               </div>
-
-              <p className="mt-3 text-[11px] font-medium text-[#6B7280] sm:mt-5 sm:text-xs">
-                Joystick / WASD · Space · M · Esc
-              </p>
             </div>
           </div>
 
@@ -1437,7 +1500,7 @@ export default function App() {
               worldRef={worldRef}
               eventQueueRef={eventQueueRef}
               localInputsRef={localInputsRef}
-              paused={paused}
+              paused={paused || (playMode !== 'lan' && showThroneIntro)}
               onLocalWorldSync={setHudWorld}
               focusTankId={focusTankId}
               snapshotBufferRef={predict ? snapshotBufferRef : undefined}
@@ -1451,6 +1514,21 @@ export default function App() {
           {isCompactTopBar ? (
             <>
               <div className="pointer-events-auto absolute left-1/2 top-2 z-40 flex -translate-x-1/2 items-center gap-1.5">
+                {fullscreenSupported && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleFullscreen()}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/95 text-[#1C2026] shadow-sm transition-colors hover:bg-white"
+                    aria-label={isFullscreen ? 'Thu nhỏ màn hình' : 'Toàn màn hình'}
+                    title={isFullscreen ? 'Thu nhỏ màn hình' : 'Toàn màn hình'}
+                  >
+                    {isFullscreen ? (
+                      <Minimize2 className="h-4 w-4" />
+                    ) : (
+                      <Maximize2 className="h-4 w-4" />
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPaused((p) => !p)}
@@ -1498,6 +1576,21 @@ export default function App() {
                     {pingMs} ms
                   </span>
                 )}
+                {fullscreenSupported && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleFullscreen()}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1C2026]/15 bg-[#FAF8F4]/95 text-[#1C2026] shadow-sm transition-colors hover:bg-white"
+                    aria-label={isFullscreen ? 'Thu nhỏ màn hình' : 'Toàn màn hình'}
+                    title={isFullscreen ? 'Thu nhỏ màn hình' : 'Toàn màn hình'}
+                  >
+                    {isFullscreen ? (
+                      <Minimize2 className="h-4 w-4" />
+                    ) : (
+                      <Maximize2 className="h-4 w-4" />
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPaused((p) => !p)}
@@ -1511,7 +1604,7 @@ export default function App() {
             </div>
           )}
 
-          {touchMode && !paused && hudWorld?.phase !== 'MATCH_END' && (
+          {touchMode && !paused && !showThroneIntro && hudWorld?.phase !== 'MATCH_END' && (
             <TouchControls
               onInputChange={handleTouchInputChange}
               onP2InputChange={handleTouchP2InputChange}
@@ -1540,7 +1633,7 @@ export default function App() {
 
           {hudWorld?.phase === 'ROUND_END' && (
             <div className="pointer-events-none absolute inset-x-0 top-20 z-20 flex justify-center px-4">
-              <div className="rounded-xl border border-[#1C2026]/20 bg-[#FAF8F4] px-5 py-2.5 shadow-md">
+              <div className="rounded-2xl bg-[#FAF8F4]/95 px-6 py-2.5 shadow-lg backdrop-blur-xs">
                 <p className="font-display text-base font-bold text-[#1C2026]">
                   {hudWorld.roundWinnerName
                     ? `${hudWorld.roundWinnerName} thắng hiệp ${hudWorld.roundNumber}!`
@@ -1551,46 +1644,71 @@ export default function App() {
           )}
 
           {paused && hudWorld?.phase !== 'MATCH_END' && (
-            <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#1C2026]/55 p-4">
-              <div className="w-full max-w-sm rounded-xl border border-[#1C2026]/15 bg-[#FAF8F4] p-6 shadow-xl">
-                <h2 className="font-display text-2xl font-bold text-[#1C2026]">Tạm Dừng</h2>
+            <div
+              className="absolute inset-0 z-40 flex items-center justify-center bg-[#1C2026]/55 p-4 backdrop-blur-[2px]"
+              onClick={() => setPaused(false)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-sm rounded-2xl bg-[#FAF8F4] p-6 shadow-2xl"
+              >
+                <h2 className="font-display text-2xl font-bold text-[#1C2026]">Tạm dừng</h2>
 
                 <div className="mt-5 flex flex-col gap-2.5">
                   <button
                     type="button"
                     onClick={() => setPaused(false)}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D93829] py-2.5 text-sm font-bold text-white hover:bg-[#B91C1C]"
+                    className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#D93829] text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#B91C1C]"
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    <span>Tiếp Tục</span>
+                    <span>Tiếp tục</span>
                   </button>
 
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => setMuted(soundFx.toggleMute())}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                      className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition-all ${
                         !muted
-                          ? 'border-[#1C2026]/20 bg-white text-[#1C2026]'
-                          : 'border-[#1C2026]/15 bg-[#EAE5DA]/70 text-[#6B7280]'
+                          ? 'bg-white text-[#1C2026] shadow-sm'
+                          : 'bg-[#F0ECE2] text-[#6B7280]'
                       }`}
                     >
                       {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                      <span>{muted ? 'Âm thanh: Tắt' : 'Âm thanh: Bật'}</span>
+                      <span>{muted ? 'Âm thanh tắt' : 'Âm thanh bật'}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setTouchMode((t) => !t)}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold transition-colors ${
+                      className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition-all ${
                         touchMode
-                          ? 'border-[#1C2026]/20 bg-white text-[#1C2026]'
-                          : 'border-[#1C2026]/15 bg-[#EAE5DA]/70 text-[#6B7280]'
+                          ? 'bg-white text-[#1C2026] shadow-sm'
+                          : 'bg-[#F0ECE2] text-[#6B7280]'
                       }`}
                     >
                       <Gamepad2 className="h-4 w-4" />
-                      <span>{touchMode ? 'Cảm ứng: Bật' : 'Cảm ứng: Tắt'}</span>
+                      <span>{touchMode ? 'Cảm ứng bật' : 'Cảm ứng tắt'}</span>
                     </button>
                   </div>
+
+                  {fullscreenSupported && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleFullscreen()}
+                      className={`inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl text-xs font-bold transition-all ${
+                        isFullscreen
+                          ? 'bg-[#1C2026] text-white shadow-sm hover:bg-[#2C323B]'
+                          : 'bg-white text-[#1C2026] shadow-sm hover:bg-[#F3EFE6]'
+                      }`}
+                    >
+                      {isFullscreen ? (
+                        <Minimize2 className="h-4 w-4" />
+                      ) : (
+                        <Maximize2 className="h-4 w-4" />
+                      )}
+                      <span>{isFullscreen ? 'Thu nhỏ màn hình' : 'Toàn màn hình'}</span>
+                    </button>
+                  )}
 
                   {playMode !== 'lan' && (
                     <button
@@ -1598,19 +1716,19 @@ export default function App() {
                       onClick={() =>
                         playMode === 'duel2p' ? startLocalMultiMatch() : startSoloMatch(soloBotCount)
                       }
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[#1C2026]/20 bg-white py-2.5 text-sm font-semibold text-[#1C2026] hover:bg-[#EAE5DA]"
+                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-white text-sm font-bold text-[#1C2026] shadow-sm transition-colors hover:bg-[#F3EFE6]"
                     >
                       <RotateCcw className="h-4 w-4" />
-                      <span>Chơi Lại Từ Đầu</span>
+                      <span>Chơi lại từ đầu</span>
                     </button>
                   )}
 
                   <button
                     type="button"
                     onClick={returnToLobby}
-                    className="w-full rounded-lg border border-[#1C2026]/15 bg-transparent py-2.5 text-sm font-semibold text-[#4B5563] hover:bg-[#EAE5DA] hover:text-[#1C2026]"
+                    className="h-11 w-full rounded-xl text-sm font-semibold text-[#6B7280] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
                   >
-                    {playMode === 'lan' ? 'Rời Phòng về Sảnh Local' : 'Về Màn Hình Chính'}
+                    {playMode === 'lan' ? 'Rời phòng về sảnh' : 'Về màn hình chính'}
                   </button>
                 </div>
               </div>
@@ -1641,6 +1759,15 @@ export default function App() {
               onBack={returnToLobby}
             />
           )}
+
+          {showThroneIntro &&
+            hudWorld?.maze.theme === 'throne' &&
+            hudWorld.phase === 'PLAYING' && (
+              <ThroneIntroOverlay
+                world={hudWorld}
+                onDone={() => setShowThroneIntro(false)}
+              />
+            )}
         </div>
       )}
 
@@ -1650,6 +1777,24 @@ export default function App() {
           initialAvatar={avatarId}
           onComplete={handleCompleteOnboarding}
           onClose={onboarded ? () => setShowWelcome(false) : undefined}
+        />
+      )}
+
+      {showSoloBotModal && (
+        <SoloBotModal
+          playerName={playerName}
+          playerSkinId={skinId}
+          botCount={soloBotCount}
+          onBotCountChange={setSoloBotCount}
+          gameMode={soloGameMode}
+          onGameModeChange={setSoloGameMode}
+          targetScore={soloTargetScore}
+          onTargetScoreChange={setSoloTargetScore}
+          mapTheme={selectedMapTheme}
+          onMapThemeChange={setSelectedMapTheme}
+          allowMapSelection={mapSelectorUnlocked}
+          onStart={() => startSoloMatch(soloBotCount, soloGameMode, soloTargetScore)}
+          onClose={() => setShowSoloBotModal(false)}
         />
       )}
 
@@ -1701,14 +1846,14 @@ export default function App() {
           onClick={() => setShowMapSelector(false)}
         >
           <div
-            className="w-full max-w-sm rounded-2xl border border-[#1C2026]/15 bg-[#FAF8F4] p-5 shadow-xl"
+            className="w-full max-w-sm rounded-2xl bg-[#FAF8F4] p-5 shadow-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 className="font-display text-lg font-bold text-[#1C2026]">
+            <h2 className="font-display text-xl font-bold text-[#1C2026]">
               Tùy chọn bản đồ
             </h2>
             <p className="mt-1 text-xs font-medium text-[#6B7280]">
-              Đã mở khóa cho chơi 1/2 người, phòng Wi-Fi và Royale.
+              Đã mở khóa cho mọi chế độ chơi.
             </p>
             <div className="mt-4 grid grid-cols-2 gap-2">
               {MAZE_THEME_OPTIONS.map((opt) => {
@@ -1718,18 +1863,18 @@ export default function App() {
                     key={opt.id}
                     type="button"
                     onClick={() => setSelectedMapTheme(opt.id)}
-                    className={`rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition-colors ${
+                    className={`rounded-xl px-3 py-3 text-xs font-bold transition-all ${
                       active
-                        ? 'border-[#1C2026] bg-[#1C2026] text-white'
-                        : 'border-[#1C2026]/15 bg-white text-[#1C2026] hover:bg-[#EAE5DA]'
-                    } ${opt.id === 'random' ? 'col-span-2 text-center' : ''}`}
+                        ? 'bg-[#1C2026] text-white shadow-sm'
+                        : 'bg-white text-[#1C2026] shadow-sm hover:bg-[#F3EFE6]'
+                    } ${opt.id === 'random' ? 'col-span-2 text-center' : 'text-left'}`}
                   >
                     {opt.label}
                   </button>
                 );
               })}
             </div>
-            <div className="mt-5 flex items-center gap-2">
+            <div className="mt-5 flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => {
@@ -1737,14 +1882,14 @@ export default function App() {
                   setMapSelectorUnlocked(false);
                   setShowMapSelector(false);
                 }}
-                className="flex-1 rounded-xl border border-[#1C2026]/15 bg-white py-2.5 text-xs font-bold text-[#6B7280] hover:bg-[#EAE5DA] hover:text-[#1C2026]"
+                className="h-11 flex-1 rounded-xl text-xs font-bold text-[#6B7280] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
               >
-                Khóa lại (Ẩn)
+                Khóa lại
               </button>
               <button
                 type="button"
                 onClick={() => setShowMapSelector(false)}
-                className="flex-1 rounded-xl bg-[#D93829] py-2.5 text-xs font-bold text-white hover:bg-[#B91C1C]"
+                className="h-11 flex-1 rounded-xl bg-[#D93829] text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#B91C1C]"
               >
                 Xong
               </button>
@@ -1759,26 +1904,22 @@ export default function App() {
           onClick={() => setRoyaleRoute('none')}
         >
           <div
-            className="w-full max-w-sm rounded-2xl border border-[#1C2026]/15 bg-[#FAF8F4] p-5 shadow-xl"
+            className="w-full max-w-md rounded-2xl bg-[#FAF8F4] p-5 shadow-2xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 className="font-display text-lg font-bold text-[#1C2026]">
-              Royale (TV + Điện thoại)
+            <h2 className="font-display text-xl font-bold text-[#1C2026]">
+              Royale
             </h2>
-            <p className="mt-1 text-xs font-medium text-[#6B7280]">
-              Mở chế độ Màn hình trên TV/laptop và dùng điện thoại quét mã QR để điều khiển (tối đa 10 người).
-            </p>
-            <div className="mt-4 flex flex-col gap-2.5">
+            <div className="mt-4 grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setRoyaleRoute('display')}
-                className="flex items-center gap-3 rounded-xl border border-[#1C2026] bg-[#1C2026] px-4 py-3 text-left text-white transition-opacity hover:opacity-90"
+                className="flex flex-col items-center justify-center gap-3 rounded-2xl bg-[#1C2026] px-4 py-7 text-center text-white transition-transform hover:scale-[1.02] active:scale-[0.98]"
               >
-                <Monitor className="h-5 w-5 shrink-0" />
-                <div>
-                  <div className="font-display text-sm font-bold">Màn hình TV / Laptop</div>
-                  <div className="text-[11px] opacity-80">Hiển thị bàn đấu & mã QR phòng</div>
-                </div>
+                <Monitor className="h-9 w-9" />
+                <span className="font-display text-sm font-bold whitespace-nowrap sm:text-base">
+                  TV / Laptop
+                </span>
               </button>
               <button
                 type="button"
@@ -1786,19 +1927,18 @@ export default function App() {
                   setRoyaleJoinCode('');
                   setRoyaleRoute('controller');
                 }}
-                className="flex items-center gap-3 rounded-xl border border-[#1C2026]/15 bg-white px-4 py-3 text-left text-[#1C2026] transition-colors hover:bg-[#EAE5DA]"
+                className="flex flex-col items-center justify-center gap-3 rounded-2xl bg-white px-4 py-7 text-center text-[#1C2026] shadow-sm transition-transform hover:scale-[1.02] hover:bg-[#F3EFE6] active:scale-[0.98]"
               >
-                <Smartphone className="h-5 w-5 shrink-0 text-[#D93829]" />
-                <div>
-                  <div className="font-display text-sm font-bold">Điện thoại điều khiển</div>
-                  <div className="text-[11px] text-[#6B7280]">Nhập mã hoặc quét QR để tham gia</div>
-                </div>
+                <Smartphone className="h-9 w-9 text-[#D93829]" />
+                <span className="font-display text-sm font-bold whitespace-nowrap sm:text-base">
+                  Điện thoại
+                </span>
               </button>
             </div>
             <button
               type="button"
               onClick={() => setRoyaleRoute('none')}
-              className="mt-4 w-full rounded-xl border border-[#1C2026]/15 bg-white py-2.5 text-xs font-bold text-[#6B7280] hover:bg-[#EAE5DA] hover:text-[#1C2026]"
+              className="mt-4 h-11 w-full rounded-xl text-sm font-semibold text-[#6B7280] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
             >
               Đóng
             </button>

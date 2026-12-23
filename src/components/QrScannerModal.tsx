@@ -136,8 +136,14 @@ export function QrScannerModal({ title, hint, onScan, onClose, accept }: QrScann
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/80 p-4">
-      <div className="w-full max-w-sm rounded-2xl border border-black/15 bg-[#FAF8F4] p-4 shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2026]/65 p-4 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-sm rounded-2xl bg-[#FAF8F4] p-5 shadow-2xl"
+      >
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-display flex items-center gap-2 text-lg font-bold text-[#1C2026]">
             <Camera className="h-5 w-5 text-[#D93829]" />
@@ -146,15 +152,15 @@ export function QrScannerModal({ title, hint, onScan, onClose, accept }: QrScann
           <button
             type="button"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-stone-600 hover:bg-stone-200"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-[#6B7280] transition-colors hover:bg-[#EAE5DA] hover:text-[#1C2026]"
             aria-label="Đóng camera"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
-        <p className="mt-1 text-xs text-stone-600">{hint}</p>
+        <p className="mt-1 text-xs font-medium text-[#6B7280]">{hint}</p>
 
-        <div className="relative mt-3 aspect-square w-full overflow-hidden rounded-xl bg-black">
+        <div className="relative mt-3.5 aspect-square w-full overflow-hidden rounded-2xl bg-[#1C2026]">
           <video
             ref={videoRef}
             muted
@@ -163,10 +169,10 @@ export function QrScannerModal({ title, hint, onScan, onClose, accept }: QrScann
           />
           <canvas ref={canvasRef} className="hidden" />
           {!error && (
-            <div className="pointer-events-none absolute inset-6 rounded-xl border-2 border-white/75" />
+            <div className="pointer-events-none absolute inset-6 rounded-2xl border-2 border-white/75" />
           )}
           {error && (
-            <div className="absolute inset-0 flex items-center justify-center bg-black/80 p-4 text-center text-sm font-semibold text-white">
+            <div className="absolute inset-0 flex items-center justify-center bg-[#1C2026]/90 p-5 text-center text-sm font-semibold text-white">
               {error}
             </div>
           )}
@@ -175,9 +181,9 @@ export function QrScannerModal({ title, hint, onScan, onClose, accept }: QrScann
         <button
           type="button"
           onClick={onClose}
-          className="mt-3 w-full rounded-xl border border-black/15 bg-white py-2.5 text-sm font-bold text-[#1C2026] hover:bg-stone-100"
+          className="mt-4 h-11 w-full rounded-xl bg-white text-sm font-bold text-[#1C2026] shadow-sm transition-colors hover:bg-[#EAE5DA]"
         >
-          Đóng (Dùng copy / dán mã)
+          Đóng
         </button>
       </div>
     </div>
