@@ -363,9 +363,15 @@ export function RoyaleController({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const aimDeltaRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+
   const pushMergedInput = useCallback(() => {
     const pid = playerIdRef.current;
     if (!pid) return;
+    const dx = aimDeltaRef.current.dx;
+    const dy = aimDeltaRef.current.dy;
+    aimDeltaRef.current.dx = 0;
+    aimDeltaRef.current.dy = 0;
     const merged: ClientInputState = {
       up: keyInputRef.current.up || touchInputRef.current.up,
       down: keyInputRef.current.down || touchInputRef.current.down,
@@ -374,6 +380,12 @@ export function RoyaleController({
       fire: keyInputRef.current.fire || touchInputRef.current.fire,
       joyX: touchInputRef.current.joyX ?? 0,
       joyY: touchInputRef.current.joyY ?? 0,
+      ...(dx !== 0 || dy !== 0
+        ? {
+            aimDeltaX: Number(dx.toFixed(4)),
+            aimDeltaY: Number(dy.toFixed(4)),
+          }
+        : {}),
     };
     seqRef.current += 1;
     sendMsg({ type: 'input:update', input: merged, seq: seqRef.current });
@@ -569,6 +581,12 @@ export function RoyaleController({
           alive={myTankHud.alive}
           phase={phase}
           rotatedLandscape={isAutoRotatedLandscape}
+          is3d={room.mode === '3d'}
+          onAimDelta={(dx, dy) => {
+            aimDeltaRef.current.dx += dx;
+            aimDeltaRef.current.dy += dy;
+            pushMergedInput();
+          }}
           onInputChange={(next) => {
             touchInputRef.current = next;
             pushMergedInput();

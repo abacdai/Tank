@@ -34,7 +34,10 @@ export class TankPredictor {
   private accumulator = 0;
   private errorX = 0;
   private errorY = 0;
+  private errorZ = 0;
   private errorAngle = 0;
+  private errorCameraYaw = 0;
+  private errorCameraPitch = 0;
   private lastErrorPx = 0;
   private lastRoundNumber = -1;
   private lastAlive = false;
@@ -50,7 +53,10 @@ export class TankPredictor {
     this.accumulator = 0;
     this.errorX = 0;
     this.errorY = 0;
+    this.errorZ = 0;
     this.errorAngle = 0;
+    this.errorCameraYaw = 0;
+    this.errorCameraPitch = 0;
     this.lastErrorPx = 0;
     this.lastRoundNumber = -1;
     this.lastAlive = false;
@@ -80,23 +86,38 @@ export class TankPredictor {
 
     // Decay visual reconciliation offset toward 0 smoothly without adding input lag
     const errMag = Math.hypot(this.errorX, this.errorY);
-    if (errMag > 0.05 || Math.abs(this.errorAngle) > 0.002) {
+    if (
+      errMag > 0.05 ||
+      Math.abs(this.errorZ) > 0.05 ||
+      Math.abs(this.errorAngle) > 0.002 ||
+      Math.abs(this.errorCameraYaw) > 0.002 ||
+      Math.abs(this.errorCameraPitch) > 0.002
+    ) {
       const rate = errMag < SOFT_CORRECTION_PX ? 10 : 22;
       const factor = Math.exp(-rate * dt);
       this.errorX *= factor;
       this.errorY *= factor;
+      this.errorZ *= factor;
       this.errorAngle *= factor;
+      this.errorCameraYaw *= factor;
+      this.errorCameraPitch *= factor;
       if (Math.hypot(this.errorX, this.errorY) < 0.05) {
         this.errorX = 0;
         this.errorY = 0;
       }
+      if (Math.abs(this.errorZ) < 0.05) this.errorZ = 0;
       if (Math.abs(this.errorAngle) < 0.002) {
         this.errorAngle = 0;
       }
+      if (Math.abs(this.errorCameraYaw) < 0.002) this.errorCameraYaw = 0;
+      if (Math.abs(this.errorCameraPitch) < 0.002) this.errorCameraPitch = 0;
     } else {
       this.errorX = 0;
       this.errorY = 0;
+      this.errorZ = 0;
       this.errorAngle = 0;
+      this.errorCameraYaw = 0;
+      this.errorCameraPitch = 0;
     }
 
     if (!this.predictedTank || !this.predictedTank.alive || !allowMove) {
@@ -123,6 +144,9 @@ export class TankPredictor {
         fire: Boolean(input.fire),
         joyX: input.joyX ?? 0,
         joyY: input.joyY ?? 0,
+        ...(maze.is3d && steps === 1 && (input.aimDeltaX || input.aimDeltaY)
+          ? { aimDeltaX: input.aimDeltaX ?? 0, aimDeltaY: input.aimDeltaY ?? 0 }
+          : {}),
       };
 
       const prevX = this.predictedTank.x;
@@ -183,16 +207,24 @@ export class TankPredictor {
       this.accumulator = 0;
       this.errorX = 0;
       this.errorY = 0;
+      this.errorZ = 0;
       this.errorAngle = 0;
+      this.errorCameraYaw = 0;
+      this.errorCameraPitch = 0;
       this.lastErrorPx = 0;
       return;
     }
 
     const oldVisualX = this.predictedTank.x + this.errorX;
     const oldVisualY = this.predictedTank.y + this.errorY;
+    const oldVisualZ = (this.predictedTank.z ?? 0) + this.errorZ;
     const oldVisualAngle = normalizeAngle(
       this.predictedTank.angle + this.errorAngle
     );
+    const oldVisualYaw = normalizeAngle(
+      (this.predictedTank.cameraYaw ?? this.predictedTank.angle) + this.errorCameraYaw
+    );
+    const oldVisualPitch = (this.predictedTank.cameraPitch ?? 0) + this.errorCameraPitch;
 
     if (lastProcessedSeq !== undefined) {
       while (
@@ -224,11 +256,26 @@ export class TankPredictor {
     if (errDist > SNAP_THRESHOLD_PX) {
       this.errorX = 0;
       this.errorY = 0;
+      this.errorZ = 0;
       this.errorAngle = 0;
+      this.errorCameraYaw = 0;
+      this.errorCameraPitch = 0;
     } else {
       this.errorX = dx;
       this.errorY = dy;
       this.errorAngle = shortestAngleDiff(reconciled.angle, oldVisualAngle);
+      if (serverWorld.maze.is3d) {
+        this.errorZ = oldVisualZ - (reconciled.z ?? 0);
+        this.errorCameraYaw = shortestAngleDiff(
+          reconciled.cameraYaw ?? reconciled.angle,
+          oldVisualYaw
+        );
+        this.errorCameraPitch = oldVisualPitch - (reconciled.cameraPitch ?? 0);
+      } else {
+        this.errorZ = 0;
+        this.errorCameraYaw = 0;
+        this.errorCameraPitch = 0;
+      }
     }
 
     this.predictedTank = reconciled;
@@ -242,6 +289,10 @@ export class TankPredictor {
     const subX = this.lastStepMoved ? this.predictedTank.vx * subDt : 0;
     const subY = this.lastStepMoved ? this.predictedTank.vy * subDt : 0;
     const subAng = this.lastStepTurned ? this.lastTurnRate * subDt : 0;
+    const is3d =
+      this.predictedTank.z !== undefined ||
+      this.predictedTank.cameraYaw !== undefined ||
+      fallbackServerTank.z !== undefined;
     return {
       ...fallbackServerTank,
       x: this.predictedTank.x + subX + this.errorX,
@@ -249,6 +300,17 @@ export class TankPredictor {
       angle: normalizeAngle(this.predictedTank.angle + subAng + this.errorAngle),
       vx: this.predictedTank.vx,
       vy: this.predictedTank.vy,
+      ...(is3d
+        ? {
+            z: (this.predictedTank.z ?? fallbackServerTank.z ?? 0) + this.errorZ,
+            cameraYaw: normalizeAngle(
+              (this.predictedTank.cameraYaw ?? this.predictedTank.angle) + this.errorCameraYaw
+            ),
+            cameraPitch:
+              (this.predictedTank.cameraPitch ?? fallbackServerTank.cameraPitch ?? 0) +
+              this.errorCameraPitch,
+          }
+        : {}),
     };
   }
 

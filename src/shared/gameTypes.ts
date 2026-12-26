@@ -438,6 +438,8 @@ export interface TerrainZone {
   flowAngle?: number;
 }
 
+export type RoyaleDimension = '2d' | '3d';
+
 export interface MazeData {
   cols: number;
   rows: number;
@@ -452,6 +454,8 @@ export interface MazeData {
   theme?: MazeThemeId;
   zones?: TerrainZone[];
   bushes?: WallRect[];
+  is3d?: boolean;
+  heightGrid?: number[][];
 }
 
 export interface TankState {
@@ -483,6 +487,9 @@ export interface TankState {
   onThrone?: boolean;
   roundKills?: number;
   disabled?: boolean;
+  z?: number;
+  cameraYaw?: number;
+  cameraPitch?: number;
 }
 
 export type BulletKind = 'standard' | 'triple' | 'gatling' | 'missile' | 'mine' | 'phase_bomb';
@@ -503,6 +510,8 @@ export interface BulletState {
   selfGrace: number;
   targetId?: string | null;
   superheated?: boolean;
+  z?: number;
+  vz?: number;
 }
 
 export interface PowerUpItem {
@@ -521,6 +530,8 @@ export interface ClientInputState {
   fire: boolean;
   joyX?: number;
   joyY?: number;
+  aimDeltaX?: number;
+  aimDeltaY?: number;
 }
 
 export type GameEventType =
@@ -532,7 +543,8 @@ export type GameEventType =
   | 'shield_break'
   | 'capture'
   | 'round_end'
-  | 'match_end';
+  | 'match_end'
+  | 'shot3d';
 
 export interface LaserSegment {
   x1: number;
@@ -555,6 +567,12 @@ export interface GameEvent {
   winnerId?: string | null;
   winnerName?: string | null;
   segments?: LaserSegment[];
+  z?: number;
+  x2?: number;
+  y2?: number;
+  z2?: number;
+  blockedBy?: 'terrain' | 'wall' | 'tank' | 'bounds';
+  hitTankId?: string | null;
 }
 
 export type MatchPhase = 'WAITING' | 'PLAYING' | 'ROUND_END' | 'MATCH_END';
@@ -566,6 +584,7 @@ export interface MatchConfig {
   mazeScale: 'compact' | 'standard' | 'large';
   gameMode?: GameModeId;
   mapTheme?: MazeThemeSelection;
+  mode?: RoyaleDimension;
 }
 
 export interface ControlZoneState {
@@ -646,6 +665,7 @@ export interface RoomSummary {
   sourceUrl?: string;
   isExternalPeer?: boolean;
   isRoyale?: boolean;
+  mode?: RoyaleDimension;
   displayConnected?: boolean;
   royaleDisplayClosesAt?: number | null;
 }
@@ -705,7 +725,7 @@ export type ClientMessage =
   | { type: 'room:rematch' }
   | { type: 'input:update'; input: ClientInputState; seq: number }
   | { type: 'ping'; ts: number }
-  | { type: 'royale:create_display' }
+  | { type: 'royale:create_display'; mode?: RoyaleDimension }
   | { type: 'royale:display_reconnect'; token: string; roomCode?: string }
   | {
       type: 'royale:join';

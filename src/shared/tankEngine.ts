@@ -31,6 +31,16 @@ export const BULLET_SPEED = 215;
 export const BULLET_TTL = 9.5;
 export const MAX_STANDARD_BULLETS = 5;
 
+// Royale 3D additive geometry & aiming constants (unused in 2D mode)
+export const TANK_HEIGHT_3D = 26;
+export const WALL_HEIGHT_3D = 42;
+export const BARREL_MOUNT_HEIGHT_3D = 16;
+export const CAMERA_PITCH_MIN = -0.35;
+export const CAMERA_PITCH_MAX = 0.72;
+export const MAX_TERRAIN_HEIGHT_3D = 58;
+export const SHOT_3D_MAX_DIST = 1100;
+export const SHOT_3D_COOLDOWN = 0.42;
+
 let nextEntityCounter = 1;
 function genId(prefix: string): string {
   nextEntityCounter += 1;
@@ -909,12 +919,334 @@ function applyMazeTheme(maze: MazeData, theme: MazeThemeId): MazeData {
   return maze;
 }
 
+export function generateHeightGrid(
+  cols: number,
+  rows: number,
+  seed: number = Math.random() * 1000
+): number[][] {
+  const grid: number[][] = [];
+  const p1 = (seed % 6.28318) * 1.3;
+  const p2 = ((seed * 0.71) % 6.28318) + 1.1;
+  const cx = cols / 2;
+  const cy = rows / 2;
+  // Two gentle peaks on opposite diagonals + central saddle ridge for natural LOS cover
+  const h1x = cols * (0.28 + 0.08 * Math.sin(seed));
+  const h1y = rows * (0.3 + 0.08 * Math.cos(seed));
+  const h2x = cols * (0.72 - 0.08 * Math.cos(seed * 1.3));
+  const h2y = rows * (0.7 - 0.08 * Math.sin(seed * 0.9));
+
+  for (let r = 0; r <= rows; r += 1) {
+    const rowArr: number[] = [];
+    for (let c = 0; c <= cols; c += 1) {
+      // Smooth wave base
+      const wave =
+        Math.sin(c * 0.75 + p1) * Math.cos(r * 0.75 + p2) * 0.32 +
+        Math.sin((c + r) * 0.55 + p2) * 0.16;
+      // Gentle gaussian hills that tanks can climb smoothly without ledges
+      const d1Sq = (c - h1x) ** 2 + (r - h1y) ** 2;
+      const d2Sq = (c - h2x) ** 2 + (r - h2y) ** 2;
+      const dCenterSq = (c - cx) ** 2 + (r - cy) ** 2;
+      const hill1 = Math.exp(-d1Sq / 3.4) * 0.85;
+      const hill2 = Math.exp(-d2Sq / 3.4) * 0.8;
+      const centerBump = Math.exp(-dCenterSq / 2.5) * 0.65;
+      const normalized = clamp(0.14 + wave + hill1 + hill2 + centerBump, 0, 1);
+      // Taper outer border smoothly to low elevation so outer walls remain clean
+      const edgeDist = Math.min(c, r, cols - c, rows - r);
+      const edgeFactor = edgeDist <= 0 ? 0.25 : edgeDist === 1 ? 0.85 : 1;
+      rowArr.push(Math.round(normalized * MAX_TERRAIN_HEIGHT_3D * edgeFactor * 10) / 10);
+    }
+    grid.push(rowArr);
+  }
+  return grid;
+}
+
+export function sampleTerrainHeight(maze: MazeData, x: number, y: number): number {
+  const grid = maze.heightGrid;
+  if (!grid || grid.length < 2 || grid[0].length < 2) return 0;
+  const maxR = grid.length - 1;
+  const maxC = grid[0].length - 1;
+  const gx = clamp(x / maze.cellSize, 0, maxC);
+  const gy = clamp(y / maze.cellSize, 0, maxR);
+  const c0 = Math.min(maxC - 1, Math.floor(gx));
+  const r0 = Math.min(maxR - 1, Math.floor(gy));
+  const fx = gx - c0;
+  const fy = gy - r0;
+  const h00 = grid[r0][c0];
+  const h10 = grid[r0][c0 + 1];
+  const h01 = grid[r0 + 1][c0];
+  const h11 = grid[r0 + 1][c0 + 1];
+  const top = h00 + (h10 - h00) * fx;
+  const bot = h01 + (h11 - h01) * fx;
+  return top + (bot - top) * fy;
+}
+
+export function stepTankCamera3D(tank: TankState, inp: ClientInputState): void {
+  const rawDx = Number(inp.aimDeltaX ?? 0);
+  const rawDy = Number(inp.aimDeltaY ?? 0);
+  const dx = Number.isFinite(rawDx) ? clamp(rawDx, -1.5, 1.5) : 0;
+  const dy = Number.isFinite(rawDy) ? clamp(rawDy, -1.5, 1.5) : 0;
+  const curYaw = tank.cameraYaw ?? tank.angle;
+  const curPitch = tank.cameraPitch ?? 0;
+  tank.cameraYaw = normalizeAngle(curYaw + dx);
+  tank.cameraPitch = clamp(curPitch + dy, CAMERA_PITCH_MIN, CAMERA_PITCH_MAX);
+}
+
+export const CAM_FOLLOW_DIST_3D = 88;
+export const CAM_EYE_LIFT_3D = 14;
+export const CAM_CONVERGE_DIST_3D = 240;
+
+export interface CameraPose3D {
+  camX: number;
+  camY: number;
+  camZ: number;
+  lookX: number;
+  lookY: number;
+  lookZ: number;
+  dirX: number;
+  dirY: number;
+  dirZ: number;
+  startDist: number;
+}
+
+/**
+ * Single source of truth for both Three.js camera framing (RoyaleDisplay3D)
+ * and server-authoritative ray hit-testing (trace3DShot).
+ * Guarantees zero parallax mismatch between the center crosshair dot and shots.
+ */
+export function computeCameraPose3D(maze: MazeData, tank: TankState): CameraPose3D {
+  const groundZ = tank.z ?? sampleTerrainHeight(maze, tank.x, tank.y);
+  const yaw = tank.cameraYaw ?? tank.angle;
+  const pitch = clamp(tank.cameraPitch ?? 0, CAMERA_PITCH_MIN, CAMERA_PITCH_MAX);
+  const cosP = Math.cos(pitch);
+  const aimX = cosP * Math.cos(yaw);
+  const aimY = cosP * Math.sin(yaw);
+  const aimZ = Math.sin(pitch);
+
+  const pivotX = tank.x;
+  const pivotY = tank.y;
+  const pivotZ = groundZ + BARREL_MOUNT_HEIGHT_3D;
+
+  // Camera sits behind and slightly above the turret so the tank sits cleanly in the lower third
+  const camX = pivotX - aimX * CAM_FOLLOW_DIST_3D;
+  const camY = pivotY - aimY * CAM_FOLLOW_DIST_3D;
+  let camZ = pivotZ + CAM_EYE_LIFT_3D - aimZ * CAM_FOLLOW_DIST_3D;
+  const minCamZ = sampleTerrainHeight(maze, camX, camY) + 12;
+  if (camZ < minCamZ) camZ = minCamZ;
+
+  // Look straight at the barrel convergence point so the center crosshair hits dead-on at combat range
+  const lookX = pivotX + aimX * CAM_CONVERGE_DIST_3D;
+  const lookY = pivotY + aimY * CAM_CONVERGE_DIST_3D;
+  const lookZ = pivotZ + aimZ * CAM_CONVERGE_DIST_3D;
+
+  const dx = lookX - camX;
+  const dy = lookY - camY;
+  const dz = lookZ - camZ;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const dirX = dx / len;
+  const dirY = dy / len;
+  const dirZ = dz / len;
+
+  // Distance from camera to shooter's own turret center so ray starts right in front of the shooter
+  const startDist =
+    (pivotX - camX) * dirX + (pivotY - camY) * dirY + (pivotZ - camZ) * dirZ + TANK_RADIUS * 0.4;
+
+  return {
+    camX,
+    camY,
+    camZ,
+    lookX,
+    lookY,
+    lookZ,
+    dirX,
+    dirY,
+    dirZ,
+    startDist: Math.max(0, startDist),
+  };
+}
+
+export interface Shot3DResult {
+  startX: number;
+  startY: number;
+  startZ: number;
+  hitX: number;
+  hitY: number;
+  hitZ: number;
+  blockedBy: 'terrain' | 'wall' | 'tank' | 'bounds';
+  hitTankId: string | null;
+}
+
+/**
+ * Straight-line 3D ray trace along the EXACT center crosshair ray from computeCameraPose3D.
+ * Zero gravity; stops on terrain height occlusion, 3D maze walls, arena bounds, or tank hitboxes.
+ * Tracer beam visually starts at the barrel muzzle and converges on the exact hit point.
+ */
+export function trace3DShot(
+  world: GameWorldState,
+  shooter: TankState
+): Shot3DResult {
+  const maze = world.maze;
+  const yaw = shooter.cameraYaw ?? shooter.angle;
+  const shooterGroundZ = shooter.z ?? sampleTerrainHeight(maze, shooter.x, shooter.y);
+  const muzzleX = shooter.x + Math.cos(yaw) * (TANK_RADIUS + 4);
+  const muzzleY = shooter.y + Math.sin(yaw) * (TANK_RADIUS + 4);
+  const muzzleZ = shooterGroundZ + BARREL_MOUNT_HEIGHT_3D;
+
+  const cam = computeCameraPose3D(maze, shooter);
+  const { camX, camY, camZ, dirX, dirY, dirZ, startDist } = cam;
+
+  const stepSize = 5;
+  const maxSteps = Math.ceil(SHOT_3D_MAX_DIST / stepSize);
+  const walls = maze.walls;
+  const tanks = world.tanks;
+
+  // Generous fair cylinder hitbox so aiming right at an enemy tank reliably hits
+  const hitRadiusSq = (TANK_RADIUS + 6) ** 2;
+
+  let prevX = camX + dirX * startDist;
+  let prevY = camY + dirY * startDist;
+  let prevZ = camZ + dirZ * startDist;
+
+  for (let i = 1; i <= maxSteps; i += 1) {
+    const dist = startDist + i * stepSize;
+    const rx = camX + dirX * dist;
+    const ry = camY + dirY * dist;
+    const rz = camZ + dirZ * dist;
+
+    if (rx <= 0 || rx >= maze.width || ry <= 0 || ry >= maze.height || rz < -4 || rz > 380) {
+      return {
+        startX: muzzleX,
+        startY: muzzleY,
+        startZ: muzzleZ,
+        hitX: rx,
+        hitY: ry,
+        hitZ: rz,
+        blockedBy: 'bounds',
+        hitTankId: null,
+      };
+    }
+
+    const groundZ = sampleTerrainHeight(maze, rx, ry);
+    if (rz <= groundZ) {
+      const mx = (prevX + rx) * 0.5;
+      const my = (prevY + ry) * 0.5;
+      return {
+        startX: muzzleX,
+        startY: muzzleY,
+        startZ: muzzleZ,
+        hitX: mx,
+        hitY: my,
+        hitZ: sampleTerrainHeight(maze, mx, my),
+        blockedBy: 'terrain',
+        hitTankId: null,
+      };
+    }
+
+    for (let wIdx = 0; wIdx < walls.length; wIdx += 1) {
+      const w = walls[wIdx];
+      if (
+        rx >= w.x &&
+        rx <= w.x + w.w &&
+        ry >= w.y &&
+        ry <= w.y + w.h &&
+        rz <= groundZ + WALL_HEIGHT_3D
+      ) {
+        return {
+          startX: muzzleX,
+          startY: muzzleY,
+          startZ: muzzleZ,
+          hitX: rx,
+          hitY: ry,
+          hitZ: rz,
+          blockedBy: 'wall',
+          hitTankId: null,
+        };
+      }
+    }
+
+    for (let tIdx = 0; tIdx < tanks.length; tIdx += 1) {
+      const other = tanks[tIdx];
+      if (!other.alive || other.disabled || other.id === shooter.id) continue;
+      const otherZ = other.z ?? sampleTerrainHeight(maze, other.x, other.y);
+      const dx = rx - other.x;
+      const dy = ry - other.y;
+      if (
+        dx * dx + dy * dy <= hitRadiusSq &&
+        rz >= otherZ - 4 &&
+        rz <= otherZ + TANK_HEIGHT_3D + 6
+      ) {
+        return {
+          startX: muzzleX,
+          startY: muzzleY,
+          startZ: muzzleZ,
+          hitX: rx,
+          hitY: ry,
+          hitZ: rz,
+          blockedBy: 'tank',
+          hitTankId: other.id,
+        };
+      }
+    }
+
+    prevX = rx;
+    prevY = ry;
+    prevZ = rz;
+  }
+
+  return {
+    startX: muzzleX,
+    startY: muzzleY,
+    startZ: muzzleZ,
+    hitX: prevX,
+    hitY: prevY,
+    hitZ: prevZ,
+    blockedBy: 'bounds',
+    hitTankId: null,
+  };
+}
+
 function buildArenaMaze(
   config: MatchConfig,
   playerCount: number,
   forcedTheme?: MazeThemeId
 ): MazeData {
   const mode: GameModeId = config.gameMode ?? 'classic';
+  if (config.mode === '3d') {
+    const dims = getMazeDimensions(config.mazeScale, Math.min(playerCount, 4), mode);
+    const cols = Math.max(6, Math.min(dims.cols, 9));
+    const rows = Math.max(5, Math.min(dims.rows, 7));
+    const maze = generateMaze(cols, rows, {
+      clearCenterRadius: mode === 'control' ? 76 : 64,
+      ctfClear: mode === 'ctf',
+    });
+    // Remove extra internal walls slightly so 3D hills & sightlines feel open and exciting
+    for (let r = 1; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (maze.hWalls[r][c] && Math.random() < 0.25) {
+          maze.hWalls[r][c] = false;
+        }
+      }
+    }
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 1; c < cols; c += 1) {
+        if (maze.vWalls[r][c] && Math.random() < 0.25) {
+          maze.vWalls[r][c] = false;
+        }
+      }
+    }
+    maze.walls = buildWallRects(
+      maze.cols,
+      maze.rows,
+      maze.cellSize,
+      maze.wallThickness,
+      maze.hWalls,
+      maze.vWalls
+    );
+    maze.theme = 'classic';
+    maze.is3d = true;
+    maze.heightGrid = generateHeightGrid(cols, rows);
+    return maze;
+  }
+
   const theme: MazeThemeId =
     forcedTheme ??
     (config.mapTheme && config.mapTheme !== 'random' ? config.mapTheme : rollMazeTheme());
@@ -985,6 +1317,13 @@ export function createWorld(players: PlayerSeed[], config: MatchConfig, roundNum
       invulnerableTimer: 0.6,
       speedTimer: 0,
       sandSink: 0,
+      ...(maze.is3d
+        ? {
+            z: sampleTerrainHeight(maze, sp.x, sp.y),
+            cameraYaw: sp.angle,
+            cameraPitch: 0,
+          }
+        : {}),
     };
   });
 
@@ -1122,6 +1461,15 @@ export function startNextRound(world: GameWorldState): void {
     tank.sandSink = 0;
     tank.onThrone = maze.theme === 'throne' && isKing;
     tank.roundKills = 0;
+    if (maze.is3d) {
+      tank.z = sampleTerrainHeight(maze, sp.x, sp.y);
+      tank.cameraYaw = sp.angle;
+      tank.cameraPitch = 0;
+    } else {
+      delete tank.z;
+      delete tank.cameraYaw;
+      delete tank.cameraPitch;
+    }
   });
   if (maze.theme === 'cyberpunk' && world.config.powerUpsEnabled) {
     const polyEdges = buildPolygonEdges(maze.polygonBoundary);
@@ -2235,6 +2583,11 @@ export function stepWorld(
         tank.invulnerableTimer = 1.6;
         tank.speedTimer = 0;
         tank.sandSink = 0;
+        if (world.maze.is3d) {
+          tank.z = sampleTerrainHeight(world.maze, sp.x, sp.y);
+          tank.cameraYaw = sp.angle;
+          tank.cameraPitch = 0;
+        }
       }
     }
   }
@@ -2285,7 +2638,32 @@ export function stepWorld(
     stepTankMovement(tank, inp, world.maze, dt, polyEdges);
 
     if (inp.fire && tank.cooldown <= 0 && (!isTributeMap || tank.id === tributeLeaderId)) {
-      fireWeapon(world, tank, events, polyEdges);
+      if (world.maze.is3d) {
+        const res = trace3DShot(world, tank);
+        tank.cooldown = SHOT_3D_COOLDOWN;
+        tank.recoil = 1;
+        events.push({
+          id: genId('ev'),
+          type: 'shot3d',
+          x: res.startX,
+          y: res.startY,
+          z: res.startZ,
+          x2: res.hitX,
+          y2: res.hitY,
+          z2: res.hitZ,
+          color: tank.color,
+          blockedBy: res.blockedBy,
+          hitTankId: res.hitTankId,
+        });
+        if (res.hitTankId) {
+          const target = world.tanks.find((t) => t.id === res.hitTankId);
+          if (target && !areAllies(world, tank, target)) {
+            damageTank(world, target, events, tank);
+          }
+        }
+      } else {
+        fireWeapon(world, tank, events, polyEdges);
+      }
     }
   }
 
@@ -2916,7 +3294,22 @@ export function stepTankMovement(
   const turnMult = (boostActive ? 1.28 : 1) * sandTurnMult;
 
   let thrust = 0;
-  if (joyMag > 0.14) {
+  if (maze.is3d) {
+    // 3D hull-relative tank controls:
+    // Stick UP (joyY < 0) ALWAYS drives forward; DOWN (joyY > 0) reverses; LEFT/RIGHT steers hull.
+    let turn = 0;
+    if (joyMag > 0.14) {
+      turn = clamp(joyX, -1, 1);
+      const fwd = -joyY; // up on screen is negative joyY
+      thrust = fwd >= 0 ? clamp(fwd, 0, 1) : clamp(fwd, -1, 0) * TANK_REVERSE_MULT;
+    } else {
+      if (inp.left) turn -= 1;
+      if (inp.right) turn += 1;
+      if (inp.up) thrust += 1;
+      if (inp.down) thrust -= TANK_REVERSE_MULT;
+    }
+    tank.angle = normalizeAngle(tank.angle + turn * TANK_TURN_SPEED * turnMult * dt);
+  } else if (joyMag > 0.14) {
     const targetAngle = Math.atan2(joyY, joyX);
     const angleDiff = normalizeAngle(targetAngle - tank.angle);
     const maxTurn = TANK_TURN_SPEED * turnMult * 1.85 * dt;
@@ -2991,6 +3384,13 @@ export function stepTankMovement(
       tank.x = clamp(tank.x, TANK_RADIUS + WALL_THICKNESS / 2, maze.width - TANK_RADIUS - WALL_THICKNESS / 2);
       tank.y = clamp(tank.y, TANK_RADIUS + WALL_THICKNESS / 2, maze.height - TANK_RADIUS - WALL_THICKNESS / 2);
     }
+  }
+
+  if (maze.is3d) {
+    // Clamp tank elevation cleanly onto terrain heightmap (no free-fall ledges)
+    tank.z = sampleTerrainHeight(maze, tank.x, tank.y);
+    // Independent camera/aim rotation — never touches hull angle
+    stepTankCamera3D(tank, inp);
   }
 }
 

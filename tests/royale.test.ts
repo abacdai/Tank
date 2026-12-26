@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import WebSocket from 'ws';
-import { createWorld, stepWorld } from '../src/shared/tankEngine.ts';
+import {
+  CAMERA_PITCH_MAX,
+  CAMERA_PITCH_MIN,
+  createWorld,
+  sampleTerrainHeight,
+  stepWorld,
+  trace3DShot,
+} from '../src/shared/tankEngine.ts';
+import { SnapshotBuffer } from '../src/net/snapshotBuffer.ts';
+import { TankPredictor } from '../src/net/prediction.ts';
 import type { ClientInputState, ClientMessage, ServerMessage } from '../src/shared/gameTypes.ts';
 
 const EMPTY_INPUT: ClientInputState = {
@@ -432,7 +441,81 @@ async function runRoyaleIntegrationTests(): Promise<void> {
     legacyGuest.send({ type: 'room:join', roomCode: lr.room.code, playerName: 'Guest' });
     await legacyGuest.waitFor<'room:joined'>((m) => m.type === 'room:joined', 'legacy room:join');
 
-    console.log('✓ Royale WebSocket integration tests passed');
+    // 12. Royale 2D default check & Royale 3D room cap + independent camera aim
+    const d2Display = await connect();
+    d2Display.send({ type: 'royale:create_display' });
+    const d2Joined = await d2Display.waitFor<'royale:display_joined'>(
+      (m) => m.type === 'royale:display_joined',
+      'default 2d royale room'
+    );
+    assert.equal(d2Joined.room.mode, '2d', 'omitting mode must default to 2d');
+    assert.equal(d2Joined.room.maxPlayers, 10, '2d room maxPlayers must remain 10');
+
+    const d3Display = await connect();
+    d3Display.send({ type: 'royale:create_display', mode: '3d' });
+    const d3Joined = await d3Display.waitFor<'royale:display_joined'>(
+      (m) => m.type === 'royale:display_joined',
+      '3d royale room created'
+    );
+    assert.equal(d3Joined.room.mode, '3d', 'mode: 3d must create a 3d room');
+    assert.equal(d3Joined.room.maxPlayers, 4, '3d room maxPlayers must be 4');
+    const d3Code = d3Joined.room.code;
+
+    const d3Players: Array<{ client: TestClient; id: string }> = [];
+    for (let i = 1; i <= 4; i++) {
+      const c = await connect();
+      c.send({ type: 'royale:join', roomCode: d3Code, playerName: `T${i}` });
+      const pj = await c.waitFor<'royale:player_joined'>(
+        (m) => m.type === 'royale:player_joined',
+        `3d player ${i} join`
+      );
+      d3Players.push({ client: c, id: pj.playerId });
+    }
+    const d3Fifth = await connect();
+    d3Fifth.send({ type: 'royale:join', roomCode: d3Code, playerName: 'T5' });
+    await d3Fifth.waitFor<'room:error'>(
+      (m) => m.type === 'room:error',
+      '5th player rejected in 3d room'
+    );
+
+    d3Players[0].client.send({ type: 'room:start' });
+    const d3StartSnap = await d3Display.waitFor<'world:snapshot'>(
+      (m) => m.type === 'world:snapshot' && m.world.phase === 'PLAYING',
+      '3d match playing snapshot'
+    );
+    assert.equal(d3StartSnap.world.maze?.is3d, true, '3d snapshot maze must have is3d=true');
+    assert.ok(Array.isArray(d3StartSnap.world.maze?.heightGrid), '3d maze must include heightGrid');
+    const t0Start = d3StartSnap.world.tanks.find((t) => t.id === d3Players[0].id);
+    assert.ok(t0Start && typeof t0Start.z === 'number' && typeof t0Start.cameraYaw === 'number');
+    const initialHullAngle = t0Start.angle;
+    const initialYaw = t0Start.cameraYaw ?? t0Start.angle;
+
+    // Send camera drag delta — cameraYaw changes, hull angle must NOT rotate with camera
+    d3Players[0].client.send({
+      type: 'input:update',
+      seq: 1,
+      input: { ...EMPTY_INPUT, aimDeltaX: 0.45, aimDeltaY: 0.15 },
+    });
+    const d3AfterAim = await d3Display.waitFor<'world:snapshot'>(
+      (m) => {
+        if (m.type !== 'world:snapshot') return false;
+        const tk = m.world.tanks.find((t) => t.id === d3Players[0].id);
+        return Boolean(tk && Math.abs((tk.cameraYaw ?? tk.angle) - initialYaw) > 0.25);
+      },
+      '3d cameraYaw updated from aimDeltaX',
+      3000
+    );
+    const t0After = d3AfterAim.world.tanks.find((t) => t.id === d3Players[0].id)!;
+    assert.ok(
+      Math.abs(t0After.angle - initialHullAngle) < 0.001,
+      'camera drag must NOT rotate tank hull angle'
+    );
+    assert.ok(
+      (t0After.cameraPitch ?? 0) > 0.05,
+      'camera drag must update cameraPitch'
+    );
+
+    console.log('✓ Royale WebSocket integration tests passed (including 3D)');
   } finally {
     for (const c of openClients) {
       await c.close().catch(() => {});
@@ -448,8 +531,194 @@ async function runRoyaleIntegrationTests(): Promise<void> {
   }
 }
 
+function runRoyale3DUnitTests(): void {
+  // 2D world remains completely unaffected
+  const w2d = createWorld(
+    [
+      { id: 'a', name: 'A', color: 'crimson', isBot: false },
+      { id: 'b', name: 'B', color: 'cobalt', isBot: false },
+    ],
+    {
+      targetScore: 5,
+      powerUpsEnabled: false,
+      friendlyFire: false,
+      mazeScale: 'compact',
+      gameMode: 'classic',
+    },
+    1
+  );
+  assert.equal(w2d.maze.is3d, undefined);
+  assert.equal(w2d.maze.heightGrid, undefined);
+  assert.equal(w2d.tanks[0].z, undefined);
+
+  // 3D world initializes heightGrid & tank 3D pose
+  const w3d = createWorld(
+    [
+      { id: 'p1', name: 'P1', color: 'crimson', isBot: false },
+      { id: 'p2', name: 'P2', color: 'cobalt', isBot: false },
+    ],
+    {
+      targetScore: 5,
+      powerUpsEnabled: false,
+      friendlyFire: false,
+      mazeScale: 'compact',
+      gameMode: 'classic',
+      mode: '3d',
+    },
+    1
+  );
+  assert.equal(w3d.maze.is3d, true);
+  assert.ok(w3d.maze.heightGrid && w3d.maze.heightGrid.length === w3d.maze.rows + 1);
+  assert.ok(w3d.maze.heightGrid[0].length === w3d.maze.cols + 1);
+
+  // Clear flat arena for exact occlusion & straight-line shot verification
+  w3d.maze.walls = [];
+  w3d.maze.heightGrid = Array.from({ length: w3d.maze.rows + 1 }, () =>
+    Array(w3d.maze.cols + 1).fill(0)
+  );
+  const s = w3d.tanks[0];
+  const target = w3d.tanks[1];
+  s.x = w3d.maze.cellSize * 1.2;
+  s.y = w3d.maze.cellSize * 2.5;
+  s.z = 0;
+  s.angle = 0;
+  s.cameraYaw = 0;
+  s.cameraPitch = 0;
+  target.x = w3d.maze.cellSize * 4.2;
+  target.y = w3d.maze.cellSize * 2.5;
+  target.z = 0;
+  target.invulnerableTimer = 0;
+
+  // Straight-line shot hits target across flat ground (zero gravity)
+  const hitRes = trace3DShot(w3d, s);
+  assert.equal(hitRes.blockedBy, 'tank', 'flat clear straight-line shot must hit target tank');
+  assert.equal(hitRes.hitTankId, target.id);
+
+  // Raise terrain ridge between shooter and target -> terrain must occlude the shot
+  const midCol = 3;
+  for (let r = 0; r <= w3d.maze.rows; r++) {
+    w3d.maze.heightGrid[r][midCol] = 55;
+  }
+  const blockedRes = trace3DShot(w3d, s);
+  assert.equal(blockedRes.blockedBy, 'terrain', 'raised terrain hill must block 3D straight-line shot');
+  assert.equal(blockedRes.hitTankId, null);
+
+  // Hull independence: aimDeltaX/Y rotates cameraYaw/cameraPitch (clamped) without touching hull angle
+  const prevAngle = s.angle;
+  stepWorld(
+    w3d,
+    {
+      p1: { ...EMPTY_INPUT, aimDeltaX: 0.8, aimDeltaY: 5 },
+      p2: EMPTY_INPUT,
+    },
+    1 / 60
+  );
+  assert.equal(s.angle, prevAngle, 'aimDelta must not modify hull angle');
+  assert.ok(Math.abs((s.cameraYaw ?? 0) - 0.8) < 0.001);
+  assert.equal(s.cameraPitch, CAMERA_PITCH_MAX, 'cameraPitch must clamp to CAMERA_PITCH_MAX');
+
+  stepWorld(
+    w3d,
+    {
+      p1: { ...EMPTY_INPUT, aimDeltaY: -5 },
+      p2: EMPTY_INPUT,
+    },
+    1 / 60
+  );
+  assert.equal(s.cameraPitch, CAMERA_PITCH_MIN, 'cameraPitch must clamp to CAMERA_PITCH_MIN');
+
+  // SnapshotBuffer & TankPredictor preserve 3D fields cleanly
+  const buf = new SnapshotBuffer();
+  const s1 = structuredClone(w3d);
+  s1.tanks[0].z = 10;
+  s1.tanks[0].cameraYaw = 0.2;
+  s1.tanks[0].cameraPitch = 0.1;
+  const s2 = structuredClone(w3d);
+  s2.tick = w3d.tick + 2;
+  s2.tanks[0].z = 20;
+  s2.tanks[0].cameraYaw = 0.6;
+  s2.tanks[0].cameraPitch = 0.3;
+  buf.push(s1, 1000, 1000);
+  buf.push(s2, 1100, 1100);
+  const sampled = buf.sample(1100);
+  assert.ok(sampled && sampled.tanks[0].z !== undefined);
+  assert.ok(sampled.tanks[0].cameraYaw !== undefined && sampled.tanks[0].cameraPitch !== undefined);
+
+  const predictor = new TankPredictor();
+  predictor.reconcile(s1, 'p1', 0);
+  predictor.step(1 / 60, { ...EMPTY_INPUT, aimDeltaX: 0.25 }, 1, w3d.maze, true);
+  const predicted = predictor.getRenderTank(s1.tanks[0]);
+  assert.ok(
+    Math.abs((predicted.cameraYaw ?? 0) - 0.45) < 0.01,
+    `expected predicted cameraYaw ~0.45, got ${predicted.cameraYaw}`
+  );
+  assert.equal(sampleTerrainHeight(w2d.maze, 100, 100), 0, '2D terrain height must always be 0');
+
+  // 3D left stick regression: pushing UP (joyY = -1) ALWAYS drives forward along hull angle
+  // even when hull faces South (+PI/2) and cameraYaw points elsewhere
+  const wDrive = createWorld(
+    [
+      { id: 'p1', name: 'P1', color: 'crimson', isBot: false },
+      { id: 'p2', name: 'P2', color: 'cobalt', isBot: false },
+    ],
+    {
+      targetScore: 5,
+      powerUpsEnabled: false,
+      friendlyFire: false,
+      mazeScale: 'compact',
+      gameMode: 'classic',
+      mode: '3d',
+    },
+    1
+  );
+  wDrive.maze.walls = [];
+  wDrive.maze.heightGrid = Array.from({ length: wDrive.maze.rows + 1 }, () =>
+    Array(wDrive.maze.cols + 1).fill(0)
+  );
+  const d1 = wDrive.tanks[0];
+  d1.x = wDrive.maze.width / 2;
+  d1.y = wDrive.maze.height / 2;
+  d1.angle = Math.PI / 2; // facing +Y (South)
+  d1.cameraYaw = -Math.PI / 3; // unrelated camera angle
+  const yStart = d1.y;
+  stepWorld(wDrive, { p1: { ...EMPTY_INPUT, joyX: 0, joyY: -1 }, p2: EMPTY_INPUT }, 1 / 60);
+  assert.ok(d1.y > yStart, `pushing UP (joyY=-1) facing +PI/2 must move forward (+Y), got ${d1.y} vs ${yStart}`);
+  assert.ok(Math.abs(d1.angle - Math.PI / 2) < 0.001, 'pure UP must not turn hull angle');
+
+  const yAfterFwd = d1.y;
+  stepWorld(wDrive, { p1: { ...EMPTY_INPUT, joyX: 0, joyY: 1 }, p2: EMPTY_INPUT }, 1 / 60);
+  assert.ok(d1.y < yAfterFwd, 'pushing DOWN (joyY=+1) must reverse along hull');
+
+  const angBeforeTurn = d1.angle;
+  stepWorld(wDrive, { p1: { ...EMPTY_INPUT, joyX: 1, joyY: 0 }, p2: EMPTY_INPUT }, 1 / 60);
+  assert.ok(d1.angle > angBeforeTurn, 'pushing RIGHT (joyX=+1) must turn hull right (+angle)');
+  stepWorld(wDrive, { p1: { ...EMPTY_INPUT, joyX: -1, joyY: 0 }, p2: EMPTY_INPUT }, 1 / 60);
+  stepWorld(wDrive, { p1: { ...EMPTY_INPUT, joyX: -1, joyY: 0 }, p2: EMPTY_INPUT }, 1 / 60);
+  assert.ok(d1.angle < angBeforeTurn, 'pushing LEFT (joyX=-1) must turn hull left (-angle)');
+
+  // Zero-parallax check across close, mid, and far distances
+  const t2 = wDrive.tanks[1];
+  d1.x = 90;
+  d1.y = wDrive.maze.height / 2;
+  d1.z = 0;
+  d1.angle = 0;
+  d1.cameraYaw = 0;
+  d1.cameraPitch = 0;
+  t2.y = wDrive.maze.height / 2;
+  t2.z = 0;
+  for (const dist of [90, 240, 380]) {
+    t2.x = d1.x + dist;
+    const res = trace3DShot(wDrive, d1);
+    assert.equal(res.blockedBy, 'tank', `expected crosshair hit at distance ${dist}, got ${res.blockedBy}`);
+    assert.equal(res.hitTankId, t2.id);
+  }
+
+  console.log('✓ Royale 3D unit tests passed');
+}
+
 async function main(): Promise<void> {
   runDisabledPhysicsUnitTests();
+  runRoyale3DUnitTests();
   await runRoyaleIntegrationTests();
   process.exit(0);
 }

@@ -227,6 +227,21 @@ function interpolateSnapshots(
       vy: lerp(pt.vy, nt.vy, alpha),
       angle: lerpAngle(pt.angle, nt.angle, alpha),
       recoil: lerp(pt.recoil, nt.recoil, alpha),
+      ...(nt.z !== undefined || pt.z !== undefined
+        ? { z: lerp(pt.z ?? 0, nt.z ?? 0, alpha) }
+        : {}),
+      ...(nt.cameraYaw !== undefined || pt.cameraYaw !== undefined
+        ? {
+            cameraYaw: lerpAngle(
+              pt.cameraYaw ?? pt.angle,
+              nt.cameraYaw ?? nt.angle,
+              alpha
+            ),
+          }
+        : {}),
+      ...(nt.cameraPitch !== undefined || pt.cameraPitch !== undefined
+        ? { cameraPitch: lerp(pt.cameraPitch ?? 0, nt.cameraPitch ?? 0, alpha) }
+        : {}),
     };
   });
 
@@ -251,6 +266,12 @@ function interpolateSnapshots(
       y: lerp(pb.y, nb.y, alpha),
       vx: lerp(pb.vx, nb.vx, alpha),
       vy: lerp(pb.vy, nb.vy, alpha),
+      ...(nb.z !== undefined || pb.z !== undefined
+        ? { z: lerp(pb.z ?? 0, nb.z ?? 0, alpha) }
+        : {}),
+      ...(nb.vz !== undefined || pb.vz !== undefined
+        ? { vz: lerp(pb.vz ?? 0, nb.vz ?? 0, alpha) }
+        : {}),
     };
   });
 
@@ -314,6 +335,9 @@ function extrapolateWorld(world: GameWorldState, dtSec: number): GameWorldState 
     const b = res.bullets[i];
     b.x += b.vx * dtSec;
     b.y += b.vy * dtSec;
+    if (b.z !== undefined && b.vz !== undefined) {
+      b.z += b.vz * dtSec;
+    }
   }
 
   if (res.flags) {

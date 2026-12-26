@@ -16,6 +16,8 @@ interface RoyaleGamepadProps {
   alive: boolean;
   phase: 'PLAYING' | 'ROUND_END';
   rotatedLandscape: boolean;
+  is3d?: boolean;
+  onAimDelta?: (deltaYaw: number, deltaPitch: number) => void;
   onInputChange: (next: ClientInputState) => void;
 }
 
@@ -27,6 +29,8 @@ export function RoyaleGamepad({
   alive,
   phase,
   rotatedLandscape,
+  is3d = false,
+  onAimDelta,
   onInputChange,
 }: RoyaleGamepadProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -101,6 +105,16 @@ export function RoyaleGamepad({
 
   const fireBtnRef = useRef<HTMLButtonElement | null>(null);
   const firePointerRef = useRef<number | null>(null);
+  const aimPointerRef = useRef<number | null>(null);
+  const aimLastRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const aimStartRef = useRef<{ x: number; y: number; dist: number; time: number }>({
+    x: 0,
+    y: 0,
+    dist: 0,
+    time: 0,
+  });
+  const aimReticleRef = useRef<HTMLDivElement | null>(null);
+  const aimPulseTimerRef = useRef<number | null>(null);
 
   const paintStick = useCallback(
     (dx: number, dy: number, active: boolean) => {
@@ -163,14 +177,41 @@ export function RoyaleGamepad({
     emitInput({ fire: false });
   }, [emitInput, paintFire]);
 
+  const pulseFireShot = useCallback(() => {
+    paintFire(true);
+    emitInput({ fire: true });
+    if (aimPulseTimerRef.current !== null) {
+      window.clearTimeout(aimPulseTimerRef.current);
+    }
+    aimPulseTimerRef.current = window.setTimeout(() => {
+      aimPulseTimerRef.current = null;
+      paintFire(false);
+      emitInput({ fire: false });
+    }, 90);
+  }, [emitInput, paintFire]);
+
+  const resetAim = useCallback(() => {
+    aimPointerRef.current = null;
+    if (aimReticleRef.current) {
+      aimReticleRef.current.style.opacity = '0.55';
+      aimReticleRef.current.style.transform = 'translate3d(0, 0, 0) scale(1)';
+    }
+  }, []);
+
   useEffect(() => {
     const onBlur = () => {
       resetStick();
       resetFire();
+      resetAim();
     };
     window.addEventListener('blur', onBlur);
-    return () => window.removeEventListener('blur', onBlur);
-  }, [resetFire, resetStick]);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      if (aimPulseTimerRef.current !== null) {
+        window.clearTimeout(aimPulseTimerRef.current);
+      }
+    };
+  }, [resetAim, resetFire, resetStick]);
 
   const statusText =
     phase === 'ROUND_END'
@@ -195,16 +236,31 @@ export function RoyaleGamepad({
           'radial-gradient(circle at 50% 45%, #F2EEE6 0%, #DFD9CC 70%, #CFC8B8 100%)',
       }}
     >
-      {/* Sculpted console controller body centered in viewport */}
+      {/* Sculpted console controller body (expanded full-width in 3D for generous camera drag room) */}
       <div
-        className="relative flex items-center justify-between border border-[#1C2026]/18 bg-[#FAF8F4] shadow-[0_24px_60px_rgba(28,32,38,0.18),0_6px_0_#D1CBBF,inset_0_2px_0_rgba(255,255,255,0.9)]"
-        style={{
-          width: Math.min(usableW, stickSize + fireSize + centerWidth + 96),
-          height: Math.min(usableH, Math.max(stickSize, fireSize) + (isCompact ? 42 : 68)),
-          borderRadius: Math.round(Math.max(46, Math.min(82, usableH * 0.28))),
-          paddingLeft: isCompact ? 18 : 30,
-          paddingRight: isCompact ? 18 : 30,
-        }}
+        className={`relative flex items-center justify-between border border-[#1C2026]/18 bg-[#FAF8F4] shadow-[0_24px_60px_rgba(28,32,38,0.18),0_6px_0_#D1CBBF,inset_0_2px_0_rgba(255,255,255,0.9)] ${
+          is3d ? 'gap-3 sm:gap-5' : ''
+        }`}
+        style={
+          is3d
+            ? {
+                width: '100%',
+                height: '100%',
+                maxWidth: 1120,
+                borderRadius: Math.round(Math.max(26, Math.min(44, usableH * 0.14))),
+                paddingLeft: isCompact ? 14 : 24,
+                paddingRight: isCompact ? 14 : 20,
+                paddingTop: isCompact ? 12 : 16,
+                paddingBottom: isCompact ? 12 : 16,
+              }
+            : {
+                width: Math.min(usableW, stickSize + fireSize + centerWidth + 96),
+                height: Math.min(usableH, Math.max(stickSize, fireSize) + (isCompact ? 42 : 68)),
+                borderRadius: Math.round(Math.max(46, Math.min(82, usableH * 0.28))),
+                paddingLeft: isCompact ? 18 : 30,
+                paddingRight: isCompact ? 18 : 30,
+              }
+        }
       >
         {/* Subtle ergonomic outer grip accents */}
         <div
@@ -273,11 +329,30 @@ export function RoyaleGamepad({
               style={{ width: stickSize, height: stickSize }}
               className="pointer-events-none relative flex items-center justify-center rounded-full border-[3px] border-[#1C2026]/22 bg-[#E9E4D9] shadow-[inset_0_10px_24px_rgba(28,32,38,0.16),0_2px_0_rgba(255,255,255,0.8)] transition-colors duration-100"
             >
-              {/* Subtle cardinal directional notches */}
-              <span className="absolute top-3 left-1/2 h-3 w-1 -translate-x-1/2 rounded-full bg-[#1C2026]/25" />
-              <span className="absolute bottom-3 left-1/2 h-3 w-1 -translate-x-1/2 rounded-full bg-[#1C2026]/25" />
-              <span className="absolute top-1/2 left-3 h-1 w-3 -translate-y-1/2 rounded-full bg-[#1C2026]/25" />
-              <span className="absolute top-1/2 right-3 h-1 w-3 -translate-y-1/2 rounded-full bg-[#1C2026]/25" />
+              {/* Subtle cardinal directional notches / 3D hull-drive labels */}
+              {is3d ? (
+                <>
+                  <span className="absolute top-2 left-1/2 -translate-x-1/2 text-[9px] font-bold tracking-wider uppercase text-[#1C2026]/55">
+                    ▲ Tiến
+                  </span>
+                  <span className="absolute bottom-2 left-1/2 -translate-x-1/2 text-[9px] font-bold tracking-wider uppercase text-[#1C2026]/55">
+                    ▼ Lùi
+                  </span>
+                  <span className="absolute top-1/2 left-2.5 -translate-y-1/2 text-[10px] font-bold text-[#1C2026]/55">
+                    ↺
+                  </span>
+                  <span className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] font-bold text-[#1C2026]/55">
+                    ↻
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="absolute top-3 left-1/2 h-3 w-1 -translate-x-1/2 rounded-full bg-[#1C2026]/25" />
+                  <span className="absolute bottom-3 left-1/2 h-3 w-1 -translate-x-1/2 rounded-full bg-[#1C2026]/25" />
+                  <span className="absolute top-1/2 left-3 h-1 w-3 -translate-y-1/2 rounded-full bg-[#1C2026]/25" />
+                  <span className="absolute top-1/2 right-3 h-1 w-3 -translate-y-1/2 rounded-full bg-[#1C2026]/25" />
+                </>
+              )}
 
               {/* Inner guide ring */}
               <div
@@ -321,7 +396,7 @@ export function RoyaleGamepad({
 
         {/* CENTER: Console bridge badge */}
         <div
-          style={{ width: centerWidth }}
+          style={{ width: is3d ? Math.max(88, Math.min(120, centerWidth * 0.8)) : centerWidth }}
           className="flex shrink-0 flex-col items-center justify-center gap-2 text-center"
         >
           <div className="flex flex-col items-center gap-1 rounded-2xl border border-[#1C2026]/12 bg-[#EFECE4] px-3 py-2.5 shadow-[inset_0_2px_6px_rgba(28,32,38,0.08)] w-full">
@@ -351,67 +426,175 @@ export function RoyaleGamepad({
           </span>
         </div>
 
-        {/* RIGHT: Oversized Console Fire Trigger */}
-        <div
-          style={{ width: fireSize, height: fireSize }}
-          className="relative flex shrink-0 items-center justify-center"
-        >
-          {/* Subtle recessed collar */}
-          <div
-            style={{ width: fireSize + 18, height: fireSize + 18 }}
-            className="flex items-center justify-center rounded-full border-2 border-[#1C2026]/14 bg-[#E9E4D9] shadow-[inset_0_8px_18px_rgba(28,32,38,0.14)]"
-          >
-            <button
-              ref={fireBtnRef}
-              type="button"
-              aria-label="Nút bắn"
+        {/* RIGHT: 2D Oversized Fire Trigger OR Expanded 3D Drag-to-Aim + Tap-to-Fire Pad */}
+        {is3d ? (
+          <div className="relative flex h-full min-h-[210px] min-w-[200px] flex-1 items-center justify-center">
+            <div
+              role="application"
+              aria-label="Vùng kéo xoay camera ngắm bắn 3D và chạm để bắn"
               onPointerDown={(e) => {
                 e.preventDefault();
                 e.currentTarget.setPointerCapture(e.pointerId);
-                firePointerRef.current = e.pointerId;
-                paintFire(true);
-                emitInput({ fire: true });
+                aimPointerRef.current = e.pointerId;
+                aimLastRef.current = { x: e.clientX, y: e.clientY };
+                aimStartRef.current = {
+                  x: e.clientX,
+                  y: e.clientY,
+                  dist: 0,
+                  time: performance.now(),
+                };
+                if (aimReticleRef.current) {
+                  aimReticleRef.current.style.opacity = '1';
+                  aimReticleRef.current.style.transform = 'translate3d(0, 0, 0) scale(1.06)';
+                }
+              }}
+              onPointerMove={(e) => {
+                if (aimPointerRef.current !== e.pointerId) return;
+                const rawDx = e.clientX - aimLastRef.current.x;
+                const rawDy = e.clientY - aimLastRef.current.y;
+                aimLastRef.current = { x: e.clientX, y: e.clientY };
+                const dx = rotatedLandscape ? rawDy : rawDx;
+                const dy = rotatedLandscape ? -rawDx : rawDy;
+                aimStartRef.current.dist += Math.hypot(dx, dy);
+                if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
+                  // Drag right -> turn camera right (+yaw); drag up -> raise barrel (+pitch)
+                  const yawSens = 0.0082;
+                  const pitchSens = 0.0062;
+                  onAimDelta?.(dx * yawSens, -dy * pitchSens);
+                }
               }}
               onPointerUp={(e) => {
-                if (firePointerRef.current === e.pointerId) {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                  }
-                  resetFire();
+                if (aimPointerRef.current !== e.pointerId) return;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                const elapsed = performance.now() - aimStartRef.current.time;
+                const moved = aimStartRef.current.dist;
+                resetAim();
+                // Short tap anywhere on the right pad fires cleanly without interfering with drag-to-aim
+                if (moved < 14 && elapsed < 320) {
+                  pulseFireShot();
                 }
               }}
               onPointerCancel={(e) => {
-                if (firePointerRef.current === e.pointerId) resetFire();
+                if (aimPointerRef.current === e.pointerId) resetAim();
               }}
               onLostPointerCapture={() => {
-                if (firePointerRef.current !== null) resetFire();
+                if (aimPointerRef.current !== null) resetAim();
               }}
-              style={{
-                width: fireSize,
-                height: fireSize,
-                background:
-                  'radial-gradient(circle at 38% 30%, #EF4444 0%, #D93829 62%, #B91C1C 100%)',
-                boxShadow:
-                  '0 10px 0 #991B1B, 0 18px 34px rgba(153,27,27,0.32), inset 0 6px 14px rgba(255,255,255,0.24)',
-              }}
-              className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-full border-[3px] border-[#FCA5A5]/60 text-white touch-none transition-transform duration-75"
+              className="relative flex h-full w-full cursor-crosshair flex-col items-center justify-center rounded-[30px] border-2 border-[#1C2026]/20 bg-[#E9E4D9] shadow-[inset_0_10px_24px_rgba(28,32,38,0.16),0_2px_0_rgba(255,255,255,0.8)] touch-none"
             >
-              <Crosshair
-                style={{
-                  width: Math.round(fireSize * 0.28),
-                  height: Math.round(fireSize * 0.28),
-                }}
-                strokeWidth={2.5}
-              />
-              <span
-                className="font-display font-bold tracking-[0.12em] uppercase"
-                style={{ fontSize: Math.round(Math.max(18, fireSize * 0.145)) }}
+              {/* Subtle guide crosshairs spanning the spacious aim area */}
+              <span className="pointer-events-none absolute inset-x-8 top-1/2 h-px -translate-y-1/2 bg-[#1C2026]/12" />
+              <span className="pointer-events-none absolute inset-y-8 left-1/2 w-px -translate-x-1/2 bg-[#1C2026]/12" />
+              <div
+                ref={aimReticleRef}
+                className="pointer-events-none flex flex-col items-center justify-center gap-1.5 opacity-60 transition-transform duration-75"
               >
-                BẮN
-              </span>
-            </button>
+                <div className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-[#D93829]/75 bg-[#D93829]/12 text-[#D93829]">
+                  <Crosshair className="h-8 w-8" strokeWidth={2.5} />
+                </div>
+                <span className="font-display text-xs font-bold tracking-wider uppercase text-[#1C2026]/80">
+                  Kéo xoay camera · Chạm bắn
+                </span>
+              </div>
+              {/* Comfortable tactile rapid-fire button in corner */}
+              <button
+                ref={fireBtnRef}
+                type="button"
+                aria-label="Nút bắn 3D"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  firePointerRef.current = e.pointerId;
+                  paintFire(true);
+                  emitInput({ fire: true });
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  if (firePointerRef.current === e.pointerId) {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    resetFire();
+                  }
+                }}
+                onPointerCancel={(e) => {
+                  if (firePointerRef.current === e.pointerId) resetFire();
+                }}
+                onLostPointerCapture={() => {
+                  if (firePointerRef.current !== null) resetFire();
+                }}
+                className="absolute right-3.5 bottom-3.5 flex h-16 w-16 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full border-2 border-[#FCA5A5]/70 bg-[#D93829] text-xs font-bold tracking-wide text-white uppercase shadow-[0_5px_0_#991B1B] touch-none"
+              >
+                <Crosshair className="h-4 w-4" strokeWidth={2.5} />
+                <span>BẮN</span>
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div
+            style={{ width: fireSize, height: fireSize }}
+            className="relative flex shrink-0 items-center justify-center"
+          >
+            {/* Subtle recessed collar */}
+            <div
+              style={{ width: fireSize + 18, height: fireSize + 18 }}
+              className="flex items-center justify-center rounded-full border-2 border-[#1C2026]/14 bg-[#E9E4D9] shadow-[inset_0_8px_18px_rgba(28,32,38,0.14)]"
+            >
+              <button
+                ref={fireBtnRef}
+                type="button"
+                aria-label="Nút bắn"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  firePointerRef.current = e.pointerId;
+                  paintFire(true);
+                  emitInput({ fire: true });
+                }}
+                onPointerUp={(e) => {
+                  if (firePointerRef.current === e.pointerId) {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                    resetFire();
+                  }
+                }}
+                onPointerCancel={(e) => {
+                  if (firePointerRef.current === e.pointerId) resetFire();
+                }}
+                onLostPointerCapture={() => {
+                  if (firePointerRef.current !== null) resetFire();
+                }}
+                style={{
+                  width: fireSize,
+                  height: fireSize,
+                  background:
+                    'radial-gradient(circle at 38% 30%, #EF4444 0%, #D93829 62%, #B91C1C 100%)',
+                  boxShadow:
+                    '0 10px 0 #991B1B, 0 18px 34px rgba(153,27,27,0.32), inset 0 6px 14px rgba(255,255,255,0.24)',
+                }}
+                className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-full border-[3px] border-[#FCA5A5]/60 text-white touch-none transition-transform duration-75"
+              >
+                <Crosshair
+                  style={{
+                    width: Math.round(fireSize * 0.28),
+                    height: Math.round(fireSize * 0.28),
+                  }}
+                  strokeWidth={2.5}
+                />
+                <span
+                  className="font-display font-bold tracking-[0.12em] uppercase"
+                  style={{ fontSize: Math.round(Math.max(18, fireSize * 0.145)) }}
+                >
+                  BẮN
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

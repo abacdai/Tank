@@ -20,6 +20,7 @@ import type {
   NetworkInterfaceInfo,
   RoomPlayerInfo,
   RoomSummary,
+  RoyaleDimension,
   ServerMessage,
   TankSkinId,
   TeamId,
@@ -43,6 +44,7 @@ export const SNAPSHOT_HZ = 50;
 const SNAPSHOT_INTERVAL_SEC = 1 / SNAPSHOT_HZ;
 
 export const ROYALE_MAX_PLAYERS = 10;
+export const ROYALE_3D_MAX_PLAYERS = 4;
 export const ROYALE_PLAYER_DISCONNECT_TIMEOUT_MS =
   Number(process.env.ROYALE_PLAYER_TIMEOUT_MS) > 0
     ? Number(process.env.ROYALE_PLAYER_TIMEOUT_MS)
@@ -97,6 +99,9 @@ function serializeWorldForSnapshot(
       invulnerableTimer: round2(t.invulnerableTimer),
       respawnTimer: t.respawnTimer !== undefined ? round2(t.respawnTimer) : undefined,
       speedTimer: t.speedTimer ? round2(t.speedTimer) : undefined,
+      ...(t.z !== undefined ? { z: round2(t.z) } : {}),
+      ...(t.cameraYaw !== undefined ? { cameraYaw: round4(t.cameraYaw) } : {}),
+      ...(t.cameraPitch !== undefined ? { cameraPitch: round4(t.cameraPitch) } : {}),
     })),
     bullets: world.bullets.map((b) => ({
       ...b,
@@ -106,6 +111,8 @@ function serializeWorldForSnapshot(
       vy: round2(b.vy),
       ttl: round2(b.ttl),
       selfGrace: round2(b.selfGrace),
+      ...(b.z !== undefined ? { z: round2(b.z) } : {}),
+      ...(b.vz !== undefined ? { vz: round2(b.vz) } : {}),
     })),
     powerUps: world.powerUps.map((p) => ({
       ...p,
@@ -155,6 +162,7 @@ interface ServerRoom {
   players: Array<RoomPlayerInfo & { clientId: string | null }>;
   inputs: Record<string, ClientInputState>;
   pendingFire: Record<string, boolean>;
+  pendingAim?: Record<string, { dx: number; dy: number }>;
   pendingSeq: Record<string, number>;
   lastProcessedSeq: Record<string, number>;
   world: GameWorldState;
@@ -165,6 +173,7 @@ interface ServerRoom {
   lastSentRound: number;
   // Royale extensions (unused on legacy /ws rooms)
   isRoyale?: boolean;
+  royaleMode?: RoyaleDimension;
   displayClientId?: string | null;
   displayToken?: string | null;
   displayConnected?: boolean;
@@ -255,12 +264,17 @@ function toRoomSummary(room: ServerRoom): RoomSummary {
     hostName: host ? host.name : room.isRoyale ? 'Chưa có chủ phòng' : 'Host',
     gameMode: room.config.gameMode ?? 'classic',
     playerCount: room.players.length,
-    maxPlayers: room.isRoyale ? ROYALE_MAX_PLAYERS : 0,
+    maxPlayers: room.isRoyale
+      ? room.royaleMode === '3d'
+        ? ROYALE_3D_MAX_PLAYERS
+        : ROYALE_MAX_PLAYERS
+      : 0,
     phase: room.world.phase,
     targetScore: room.config.targetScore,
     mazeScale: room.config.mazeScale,
     mapTheme: room.config.mapTheme ?? 'random',
     isRoyale: room.isRoyale ? true : undefined,
+    mode: room.isRoyale ? room.royaleMode ?? '2d' : undefined,
     displayConnected: room.isRoyale ? Boolean(room.displayConnected && room.displayClientId) : undefined,
     royaleDisplayClosesAt: room.isRoyale ? room.royaleDisplayClosesAt ?? null : undefined,
     players: room.players.map((p) => ({
@@ -626,6 +640,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     const roomId = `royale_${Date.now()}_${randomBytes(3).toString('hex')}`;
     const code = generateRoomCode();
     const displayToken = generateSecureToken();
+    const royaleMode: RoyaleDimension = msg.mode === '3d' ? '3d' : '2d';
     const config: MatchConfig = {
       targetScore: 5,
       powerUpsEnabled: true,
@@ -633,6 +648,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       mazeScale: 'standard',
       gameMode: 'classic',
       mapTheme: 'random',
+      mode: royaleMode,
     };
     const room: ServerRoom = {
       id: roomId,
@@ -643,6 +659,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       players: [],
       inputs: {},
       pendingFire: {},
+      pendingAim: {},
       pendingSeq: {},
       lastProcessedSeq: {},
       world: createInitialWaitingWorld([], config),
@@ -652,6 +669,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       pendingEvents: [],
       lastSentRound: -1,
       isRoyale: true,
+      royaleMode,
       displayClientId: client.id,
       displayToken,
       displayConnected: true,
@@ -808,9 +826,17 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       return;
     }
 
+    const maxCap =
+      targetRoom.royaleMode === '3d' ? ROYALE_3D_MAX_PLAYERS : ROYALE_MAX_PLAYERS;
     const humanCount = targetRoom.players.filter((p) => !p.isBot).length;
-    if (humanCount >= ROYALE_MAX_PLAYERS) {
-      sendJson(client.ws, { type: 'room:error', message: `Phòng Royale đã đủ tối đa ${ROYALE_MAX_PLAYERS} người chơi.` });
+    if (humanCount >= maxCap) {
+      sendJson(client.ws, {
+        type: 'room:error',
+        message:
+          targetRoom.royaleMode === '3d'
+            ? `Phòng Royale 3D đã đủ tối đa ${ROYALE_3D_MAX_PLAYERS} người chơi.`
+            : `Phòng Royale đã đủ tối đa ${ROYALE_MAX_PLAYERS} người chơi.`,
+      });
       return;
     }
 
@@ -1284,6 +1310,8 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
       ].includes(msg.config?.mapTheme ?? '')
         ? msg.config.mapTheme
         : room.config.mapTheme ?? 'random',
+      // Mode ('2d' | '3d') is immutable for the room's lifetime
+      mode: room.config.mode,
     };
     room.world = createInitialWaitingWorld(room.players, room.config);
     broadcastRoomUpdate(room);
@@ -1327,6 +1355,7 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
 
     room.world = createWorld(seeds, room.config, 1);
     room.inputs = {};
+    room.pendingAim = {};
     room.pendingFire = {};
     room.pendingSeq = {};
     room.lastProcessedSeq = {};
@@ -1367,6 +1396,21 @@ function handleClientMessage(client: ConnectedClient, raw: string): void {
     if (firePressed) {
       room.pendingFire[actorId] = true;
     }
+    const rawAimDx = Number(msg.input?.aimDeltaX ?? 0);
+    const rawAimDy = Number(msg.input?.aimDeltaY ?? 0);
+    if (
+      (Number.isFinite(rawAimDx) && rawAimDx !== 0) ||
+      (Number.isFinite(rawAimDy) && rawAimDy !== 0)
+    ) {
+      if (!room.pendingAim) room.pendingAim = {};
+      const prevAim = room.pendingAim[actorId] ?? { dx: 0, dy: 0 };
+      const addDx = Number.isFinite(rawAimDx) ? Math.max(-1.2, Math.min(1.2, rawAimDx)) : 0;
+      const addDy = Number.isFinite(rawAimDy) ? Math.max(-1.2, Math.min(1.2, rawAimDy)) : 0;
+      room.pendingAim[actorId] = {
+        dx: Math.max(-2.4, Math.min(2.4, prevAim.dx + addDx)),
+        dy: Math.max(-2.4, Math.min(2.4, prevAim.dy + addDy)),
+      };
+    }
     room.inputs[actorId] = {
       up: Boolean(msg.input?.up),
       down: Boolean(msg.input?.down),
@@ -1402,8 +1446,20 @@ setInterval(() => {
       const stepInputs: Record<string, ClientInputState> = {};
       for (const [cid, inp] of Object.entries(room.inputs)) {
         const latchedFire = room.pendingFire[cid];
-        stepInputs[cid] = latchedFire ? { ...inp, fire: true } : inp;
+        const aim = room.pendingAim?.[cid];
+        const hasAim = Boolean(aim && (aim.dx !== 0 || aim.dy !== 0));
+        stepInputs[cid] =
+          latchedFire || hasAim
+            ? {
+                ...inp,
+                fire: latchedFire ? true : inp.fire,
+                ...(hasAim ? { aimDeltaX: aim!.dx, aimDeltaY: aim!.dy } : {}),
+              }
+            : inp;
         room.pendingFire[cid] = false;
+        if (room.pendingAim && hasAim) {
+          delete room.pendingAim[cid];
+        }
         if (room.pendingSeq[cid] !== undefined) {
           room.lastProcessedSeq[cid] = room.pendingSeq[cid];
         }
@@ -1418,6 +1474,22 @@ setInterval(() => {
             fire: true,
           };
           room.pendingFire[cid] = false;
+        }
+      }
+      if (room.pendingAim) {
+        for (const [cid, aim] of Object.entries(room.pendingAim)) {
+          if (!stepInputs[cid] && (aim.dx !== 0 || aim.dy !== 0)) {
+            stepInputs[cid] = {
+              up: false,
+              down: false,
+              left: false,
+              right: false,
+              fire: false,
+              aimDeltaX: aim.dx,
+              aimDeltaY: aim.dy,
+            };
+          }
+          delete room.pendingAim[cid];
         }
       }
 

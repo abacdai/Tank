@@ -16,10 +16,12 @@ import type {
   GameEvent,
   GameWorldState,
   RoomSummary,
+  RoyaleDimension,
   ServerMessage,
 } from '../shared/gameTypes.ts';
 import { GAME_MODE_LABELS, TANK_PALETTES } from '../shared/gameTypes.ts';
 import { TankCanvas } from './TankCanvas.tsx';
+import { RoyaleDisplay3D } from './RoyaleDisplay3D.tsx';
 import { ThroneIntroOverlay } from './ThroneIntroOverlay.tsx';
 import { QrCodeSvg } from './QrCodeSvg.tsx';
 import { SnapshotBuffer } from '../net/snapshotBuffer.ts';
@@ -62,6 +64,10 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
   const disposedRef = useRef(false);
   const roomClosedRef = useRef(false);
   const [showThroneIntro, setShowThroneIntro] = useState(false);
+  const [selectedMode, setSelectedMode] = useState<RoyaleDimension>(
+    initialSession?.room.mode ?? '2d'
+  );
+  const selectedModeRef = useRef<RoyaleDimension>(initialSession?.room.mode ?? '2d');
   const lastShownThroneKeyRef = useRef<string>('');
   const {
     isFullscreen,
@@ -101,6 +107,10 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
         roomClosedRef.current = false;
         saveDisplayToken(msg.displayToken);
         setRoom(msg.room);
+        if (msg.room.mode) {
+          selectedModeRef.current = msg.room.mode;
+          setSelectedMode(msg.room.mode);
+        }
         setPhase(msg.world.phase);
         setHudWorld(msg.world);
         worldRef.current = msg.world;
@@ -227,7 +237,7 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
         const msg: ClientMessage =
           savedToken && (isReconnect || !initialSession)
             ? { type: 'royale:display_reconnect', token: savedToken }
-            : { type: 'royale:create_display' };
+            : { type: 'royale:create_display', mode: selectedModeRef.current };
         ws.send(JSON.stringify(msg));
       };
 
@@ -290,15 +300,28 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
     onExit();
   };
 
-  const handleCreateFreshRoom = () => {
+  const handleCreateFreshRoom = (nextMode?: RoyaleDimension) => {
+    if (nextMode) {
+      selectedModeRef.current = nextMode;
+      setSelectedMode(nextMode);
+    }
     clearDisplayToken();
     setErrorMsg('');
     setStatus('connecting');
     const oldWs = wsRef.current;
-    if (oldWs && oldWs.readyState <= 1) {
-      oldWs.close();
+    if (oldWs) {
+      oldWs.onclose = null;
+      if (oldWs.readyState <= 1) {
+        oldWs.close();
+      }
     }
     connectSocket(false);
+  };
+
+  const handleSelectMode = (nextMode: RoyaleDimension) => {
+    if (room && room.players.length > 0) return;
+    if ((room?.mode ?? selectedMode) === nextMode) return;
+    handleCreateFreshRoom(nextMode);
   };
 
   const joinUrl =
@@ -331,19 +354,32 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
 
   // Gameplay view (display-only, no joysticks/buttons)
   if (room && (phase === 'PLAYING' || phase === 'ROUND_END')) {
+    const is3dRoom = room.mode === '3d';
     return (
       <div className="relative h-dvh w-full overflow-hidden bg-[#EAE5DA]">
-        <TankCanvas
-          mode="remote"
-          worldRef={worldRef}
-          eventQueueRef={eventQueueRef}
-          localInputsRef={localInputsRef}
-          focusTankId={null}
-          snapshotBufferRef={snapshotBufferRef}
-        />
+        {is3dRoom ? (
+          <RoyaleDisplay3D
+            worldRef={worldRef}
+            eventQueueRef={eventQueueRef}
+            snapshotBufferRef={snapshotBufferRef}
+          />
+        ) : (
+          <TankCanvas
+            mode="remote"
+            worldRef={worldRef}
+            eventQueueRef={eventQueueRef}
+            localInputsRef={localInputsRef}
+            focusTankId={null}
+            snapshotBufferRef={snapshotBufferRef}
+          />
+        )}
 
         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-3 p-3 sm:p-5">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-[#FAF8F4]/92 px-3.5 py-2 shadow-sm backdrop-blur-xs">
+          <div
+            className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl px-3.5 py-2 shadow-sm ${
+              is3dRoom ? 'bg-[#FAF8F4]' : 'bg-[#FAF8F4]/92 backdrop-blur-xs'
+            }`}
+          >
             <span className="inline-flex items-center gap-1.5 font-mono-tabular text-sm font-bold text-[#1C2026]">
               <Monitor className="h-4 w-4 text-[#D93829]" />
               #{room.code}
@@ -400,7 +436,11 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
 
         {phase === 'ROUND_END' && hudWorld && (
           <div className="pointer-events-none absolute inset-x-0 top-20 z-20 flex justify-center px-4">
-            <div className="rounded-2xl bg-[#FAF8F4]/95 px-6 py-3 shadow-lg backdrop-blur-xs">
+            <div
+              className={`rounded-2xl px-6 py-3 shadow-lg ${
+                is3dRoom ? 'bg-[#FAF8F4]' : 'bg-[#FAF8F4]/95 backdrop-blur-xs'
+              }`}
+            >
               <p className="font-display text-lg font-bold text-[#1C2026]">
                 {hudWorld.roundWinnerName
                   ? `${hudWorld.roundWinnerName} thắng hiệp ${hudWorld.roundNumber}!`
@@ -531,7 +571,7 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
             <span>{errorMsg}</span>
             <button
               type="button"
-              onClick={handleCreateFreshRoom}
+              onClick={() => handleCreateFreshRoom()}
               className="rounded-xl bg-[#D93829] px-3.5 py-1.5 text-xs font-bold text-white transition-colors hover:bg-[#B91C1C]"
             >
               Tạo phòng mới
@@ -556,14 +596,47 @@ export function RoyaleDisplay({ initialSession = null, onExit }: RoyaleDisplayPr
 
             <div className="flex flex-col justify-between gap-5">
               <div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-display text-lg font-bold">
                     Người chơi · {room.players.length}/{room.maxPlayers || 10}
                   </h2>
-                  <span className="text-xs font-medium text-[#6B7280]">
-                    {GAME_MODE_LABELS[room.gameMode] ?? room.gameMode} · Đích{' '}
-                    {room.targetScore} · {scaleLabel}
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      role="group"
+                      aria-label="Chế độ hiển thị 2D hoặc 3D"
+                      className="inline-flex rounded-xl bg-[#EAE5DA] p-0.5 text-xs font-bold"
+                    >
+                      <button
+                        type="button"
+                        disabled={room.players.length > 0}
+                        onClick={() => handleSelectMode('2d')}
+                        className={`rounded-lg px-2.5 py-1 transition-colors ${
+                          (room.mode ?? selectedMode) === '2d'
+                            ? 'bg-[#1C2026] text-white shadow-xs'
+                            : 'text-[#4B5563] hover:text-[#1C2026]'
+                        } disabled:cursor-not-allowed`}
+                      >
+                        2D
+                      </button>
+                      <button
+                        type="button"
+                        disabled={room.players.length > 0}
+                        onClick={() => handleSelectMode('3d')}
+                        className={`rounded-lg px-2.5 py-1 transition-colors ${
+                          (room.mode ?? selectedMode) === '3d'
+                            ? 'bg-[#D93829] text-white shadow-xs'
+                            : 'text-[#4B5563] hover:text-[#1C2026]'
+                        } disabled:cursor-not-allowed`}
+                      >
+                        3D
+                      </button>
+                    </div>
+                    <span className="text-xs font-medium text-[#6B7280]">
+                      {room.mode === '3d'
+                        ? 'Chia màn hình · Tối đa 4'
+                        : `${GAME_MODE_LABELS[room.gameMode] ?? room.gameMode} · Đích ${room.targetScore} · ${scaleLabel}`}
+                    </span>
+                  </div>
                 </div>
 
                 {room.players.length === 0 ? (
